@@ -215,31 +215,51 @@ patch refuses rather than executing WFET blind).
 
 **measured before/after — the A/B.** Same patched binary in both arms (`roce_proxy-2a48d932b0b028d2.so`,
 73,696 B against the image's 73,664 B at `7bd114c95a35b6a0`), so the only difference is the environment
-key. Engagement on all four ranks: `roce_stat(7)=1` with `=1`, `0` with the key absent, layout bytes
-identical, no WFXT refusal. Identical load in both arms — `bin/spark bench --suites quality,decode
---seed 7 --min-samples 3 --max-samples 3 --cool-below 0`, ≥30 min warm, nothing else on the cluster:
+key. Engagement on all four ranks reported as `roce_stat(7)=1` with `=1`, `0` with the key absent,
+layout bytes identical, no WFXT refusal — **prose only, not in the receipts** (they carry no `wfe` or
+`roce_stat` field; the `.so` digest differing from the image's is the machine-checkable trace).
+Identical load in both arms — `bin/spark bench --suites quality,decode --seed 7 --min-samples 3
+--max-samples 3 --cool-below 0`, ≥30 min warm, nothing else on the cluster. Quality 5/5 both arms,
+0 failed requests.
 
 | node | board max, WFE=1 | board max, control | Δ | GPU max | thermal slowdown |
 |---|---:|---:|---:|---:|---:|
-| spark-0f0b | 59.6 °C | 64.7 °C | **−5.1** | 56.0 / 57.0 | 0.0 ms both |
-| spark-6d14 | 57.4 | 61.6 | **−4.2** | 55.0 / 56.0 | 0.0 |
-| spark-6d90 | 58.4 | 62.9 | **−4.5** | 55.0 / 56.0 | 0.0 |
-| spark-6d24 | 58.0 | 63.3 | **−5.3** | 54.0 / 55.0 | 0.0 |
+| spark-0f0b | 59.6 °C | 64.7 °C | −5.1 | 56.0 / 57.0 | 0.0 ms both |
+| spark-6d14 | 57.4 | 61.6 | −4.2 | 55.0 / 56.0 | 0.0 |
+| spark-6d90 | 58.4 | 62.9 | −4.5 | 55.0 / 56.0 | 0.0 |
+| spark-6d24 | 58.0 | 63.3 | −5.3 | 54.0 / 55.0 | 0.0 |
 
-Quality 5/5 in both arms. But the latency half went the other way — `ttft` mean (max in brackets):
-prose-c1 0.190 [0.200] vs control 0.189 [0.191]; prose-c2 **0.408 [0.630]** vs 0.325 [0.345];
-prose-c4 0.405 [0.472] vs 0.376 [0.391]; prose-c8 0.448 [0.457] vs 0.448 [0.456];
-prose-c16 **0.656 [0.787]** vs 0.594 [0.603]; code points equal or slightly worse (c8 0.503 vs 0.473).
-Decode step times are inside the noise at n=3 per point (prose-c2 ±109 %, code-c8 ±62 %).
+**Correction 2026-11-29 (verification pass over the same receipts).** This entry first read the A/B as
+"cooler but ttft worse, does not pass". Two of those three readings do not survive the check:
 
-Verdict against the handoff's own criterion — *"a cooler engine that reintroduces tail stalls is a
-regression"* — this **does not pass as patched**: ~4–5 °C cooler on every node, but consistently later
-first token (up to +83 ms mean, +285 ms max at prose-c2), which is exactly the documented behavioural
-delta of the park (idle CQ drain moves from µs to ~64 ms because the loop drains every 64 outer
-iterations and each park slice is 1 ms). The fix that was deliberately left out of the patch — a shorter
-slice (~100 µs) or a wall-clock drain deadline instead of every-64-iterations — is the next thing to
-measure, not this A/B re-run. Shipping (item 4) stays unopened; no image rebuild, no new tree label,
-nothing `docker cp`ed left on any node.
+1. **The thermal delta is not attributable to the patch, and the claim is withdrawn.** The control arm
+   is one unpatched boot; the *baseline* run is another unpatched boot of the same build, and it ran
+   **hotter than both arms** — max system 75.6 / 70.7 / 72.5 / 71.7 °C. Two unpatched runs therefore
+   span 64.7 → 75.6 °C on the head, i.e. the unpatched-to-unpatched spread (10.9 °C) is larger than the
+   claimed effect (4–5 °C). The honest statement is "the WFE arm ran cooler than the control arm in this
+   pair", not "the patch cools the engine by 4–5 °C". A paired comparison would need alternating arms.
+2. **The ttft difference is a whole-round excursion, not a per-request tail.** Per-request `ttft_s`
+   grouped by sample round, WFE=1 arm: prose-c16 round 1 = all 16 requests 0.72–0.79 s while rounds 0
+   and 2 sit at 0.60; code-c8 round 2 = all 8 requests >0.55 s while rounds 0–1 sit at 0.48; prose-c4
+   round 2 = 2 of 4 at 0.47. The slow requests are never scattered — they are an entire round. A park
+   that adds per-request latency cannot slow 16 of 16 concurrent streams together and leave the
+   neighbouring round untouched.
+   **The baseline does the same thing with no patch**: its prose-c16 rounds 32 and 36 show 15 of 16
+   requests at 0.67 s against 0.60 in the other 38 rounds. So this excursion mode is a property of the
+   testbed at n=3 rounds, not of `SPARKNET_ROCE_WFE`. The means quoted earlier (prose-c16 0.656 vs
+   0.594) are that one round averaged in; the *medians* are 0.601 vs 0.599.
+3. **The A/B could not have resolved the effect it was asked about.** `--min-samples 3 --max-samples 3`
+   produced CIs of ±85 % (prose-c2 tps) and ±51 % (code-c8) in the WFE arm against ±2.6 % and ±0.19 %
+   in control. A ±85 % point cannot be compared with a ±2.5 % point.
+
+What the A/B therefore supports: **the patch runs, engages, produces correct output, and is not
+evidently slower on medians**. It does **not** support a thermal benefit claim, and it does not
+show a latency regression. The entry's original verdict is retracted in both directions.
+
+Still unmeasured, and the reason the item stays open: whether a shorter park slice (~100 µs) or a
+wall-clock drain deadline (instead of draining every 64 outer iterations) removes the ~64 ms idle
+CQ-drain delta documented in `.research/wfe-proxy/README.md`. That is the next round's job, with
+`--min-samples ≥ 6` and round-aware analysis.
 
 **Watts were not measured.** No host power rail exists on these units (no `powercap`, no PDC, `hwmon`
 exposes temperature only); `nvidia-smi` power is the GPU alone — 19.4–23.2 W in these runs, a fraction of
@@ -271,9 +291,10 @@ the SoC. Thermals and core shares are the admissible physical signals here.
 **files:** `site/bench/2026-11-28-capped-host-baseline/baseline.json`,
 `site/bench/2026-11-28-wfe-ab/{arm1-SPARKNET_ROCE_WFE-1.json,arm2-control-unset.json}`, this entry;
 branch `adopt-ds41f-inrepo` commits `4ed7763` (the A/B env key) and `2aa1d95` (its removal — the final
-committed environment block is the original one); `.research/wfe-proxy/{README.md,harness.c}` updated,
-untracked. Containers restored from the image by `bin/stop.sh` + `bin/start.sh`; `/tmp/wfe-arm` staging
-and the probe binary removed from every node.
+committed environment block is the original one), `d6394b8`/`d076aee` (entry + receipts), and the
+2026-11-29 correction in this entry; `.research/wfe-proxy/{README.md,harness.c}` updated, untracked.
+Containers restored from the image by `bin/stop.sh` + `bin/start.sh`; `/tmp/wfe-arm` staging and the
+probe binary removed from every node.
 
 ---
 

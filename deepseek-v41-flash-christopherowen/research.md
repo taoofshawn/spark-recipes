@@ -389,6 +389,107 @@ two untracked NVFP4-lane bench files (`glm-v53-flash-nvfp4-tp4-switchless/upstre
 
 ---
 
+## 2026-11-29 — S1 shipped: image rebuilt with the WFE park, distributed, booted, gated (lane left active)
+
+**what:** the deployment pass for site patch S1 — rebuild the image so it carries the patch,
+distribute, boot, and prove the park engages plus the saving is present on a fresh boot. No new
+measurement campaign: the six-arm A/B and the 2026-11-30 plug correlation are accepted, so this entry
+records a single confirmation window, not an argument.
+
+Preconditions as measured (node clocks, UTC): branch `adopt-ds41f-inrepo` clean at `1db6ac4` == origin.
+**All four node checkouts were stale at `14450fb`** — pulled to `1db6ac4`; that is the precondition this
+ship actually hinged on, because a stale node builds the pre-patch sparknet tree and the label check only
+fails after ~17 minutes. `cpu-clocks.service` active on all four (`cpu5 auto_select=0`,
+`scaling_max_freq=3000000`, governor `performance` on 5–9,15–19); `nvidia-gpu-clocks.service` active and
+enabled on all four with `-lgc 250,2000`, observed SM clocks 1969–1989 MHz. Known-good fallback state
+before the stop: image `sha256:bdd9f6dffc6d…`, `/v1/models` 200, no `SPARKNET_ROCE_WFE*` keys in the
+running container env. Head MemAvailable 24.13 GiB while serving → **116.0 GiB after `bin/stop.sh`**
+(logs captured to `logs/20261129-133125-spark-*-spark-ds41f.log`, 4931/135/135/135 lines, containers
+removed).
+
+**build.** `build prepare` printed all five trees equal to the lock: vllm `8fc99ca7546c`, nccl
+`6af10aa730a6`, tilelang `741806c73571`, tile_kernels `cb2fa41c8af2`, **sparknet
+`326f1bb5200a7f52baf18c14d88da2409a29e3d3`** with patch head `f56c7c451507e8ee53ce8521bf67460c47d1cb4d`
+(from the toolchain, not hand-computed). **sparknet proxy ABI 10** — printed both by the build check and
+by the GPU smoke, so the wire contract is unchanged. New image: **`sha256:5c6222b680faea9d021bf137cf15ac112685ae668b40559e1e01048cb0f98156`**
+(`spark-ds41f:1120`, `org.opencontainers.image.revision = 1db6ac4`). Wall 61 s — build-cache hit, not a
+shortened compile; lowest MemAvailable during the guarded build 114.7 GiB. CUDA/TileLang/GPU import
+smokes all passed.
+
+**distribute.** Identical image ID on all four nodes (`5c6222b680fa`), checkouts still attached at
+`1db6ac4`. First pass was cut by my own 900 s job deadline after head + `spark-6d14`; the rerun loaded
+`spark-6d90` and `spark-6d24` (wall 1540 s).
+
+**boot.** `./bin/start.sh` at `2026-11-29T19:18:39Z`: guard clear, launch order 3→2→1→0, startup guards
+then steady guards on all four. API ready at **+156.1 s** — a warm restart, not the ~1534 s cold boot,
+because the JIT caches are host bind-mounts (`/cache/spark-ds41f/jit/*`) and survived the image swap.
+First load window started `19:52:09Z`, i.e. more than 30 minutes after readiness.
+
+**gates.** G1 one entry `deepseek-v41-flash` @ `max_model_len 1048576`. G2 `"The capital of France is
+Paris."` verbatim. G3 forced tool call with thinking on → `get_weather`, arguments `{"city": "Paris"}`
+valid JSON, `finish_reason stop`; thinking confirmed separately (`reasoning` content + 11 reasoning
+tokens) — the grammar-bitmask assert that killed the engine in 2026-10 is not back. G4 emoji+CJK probe
+returned character for character (exact string match). G5 **0 `NCCL WARN`** on all four containers.
+G7 mean acceptance length over the ten decode points: **1.3064** (quality+decode window), 1.5114 in the
+decode-only window; **0 failed requests** in both. G8 a 993,108-token prompt accepted and answered —
+needle line returned verbatim, MemAvailable 24.80 → 24.20 GiB on the head. G9 the NVFP4 lane's
+`start.sh --dry-run` refused with exit 1 naming `spark-ds41f` on all four nodes. Fabric gates re-run
+while the lane was down: `site/gate-gid-slot.sh` PASS 16/16, `preflight.sh` ALL CHECKS PASS, contract
+digest `ebb9733317a4…`.
+
+**S1-a — park engaged, all four ranks.** Runtime source hash in every container is now
+`roce_proxy-da969d7f89669a87.so` (73,792 B) — the patched tree, not the pre-patch `7bd114c95a35b6a0`.
+Read-only harness (`WFE_HARNESS_READ_ONLY=1`, run after `dlopen`) against each rank's routed PF:
+
+| rank | node | device / GID net | stat(7) | stat(8) | stat(9) |
+|---|---|---|---|---|---|
+| 0 | spark-0f0b | `rocep1s0f0` / 10.10.1.0 | **1** | 1000 | 2000 |
+| 1 | spark-6d14 | `rocep1s0f0` / 10.10.1.0 | **1** | 1000 | 2000 |
+| 2 | spark-6d90 | `rocep1s0f1` / 10.10.2.0 | **1** | 1000 | 2000 |
+| 3 | spark-6d24 | `rocep1s0f0` / 10.10.3.0 | **1** | 1000 | 2000 |
+
+`printenv` carries `SPARKNET_ROCE_WFE=1`, `SLICE_US=1000`, `DRAIN_US=2000` in all four containers.
+
+**S1-b — power, and the honest reading.** Plugs (`kasa_power_watts`, samples > 80 W, same method as the
+accepted correlation):
+
+| window | per-node mean (W) | four-node sum |
+|---|---|---|
+| quality+decode `19:52:09→19:59:46Z` | 92.32 / 90.57 / 93.01 / 92.31 | **368.21 W** |
+| decode-only `20:01:02→20:08:50Z` | 92.17 / 92.91 / 95.10 / 91.20 | **371.38 W** |
+
+Both are **below the accepted control band** (379.45–383.50 W) by 11.2 and 8.1 W respectively, so the
+saving is present on a fresh boot — but neither lands at the accepted point reading of 361.92 W: they sit
++6.3 and +9.5 W above it, which is larger than the recorded control-to-control spread (4.05 W). So the
+defensible statement is "the park engages and the draw is below the control band", not "−19.6 W measured
+again". The non-additivity suspicion in the handoff does not apply here: S1-a confirms this boot is
+exactly arm 4 (1000/2000). No off-arm was run — that would re-argue an accepted result; if the gap needs
+resolving, `SPARKNET_ROCE_WFE=0` + pull + stop + start isolates park-vs-build for free. Thermals during
+the two windows: board max 62.5 / 59.7 / 61.3 / 60.4 °C and 64.7 / 61.7 / 62.8 / 61.7 °C, thermal slowdown
+0.0 ms on all four; GPU-rail power max 19.76–22.43 W (the GPU alone, not the plug).
+
+**gotchas**
+- `--apply` requires the profile named: `bin/spark --cluster-config config/cluster.json build image --apply`
+  refuses otherwise ("name the profile").
+- `build prepare --only sparknet` is a partial preparation; `build image` then refuses with
+  "not prepared; run bin/spark build prepare" — the full prepare is required (it re-verifies the wheel and
+  cuda-toolkit debs against the lock, 23 downloaded here).
+- The tooling will not overwrite an existing tag ("pass --tag with a new tag rather than overwrite it"),
+  so the pre-patch image had to be removed on the head. That is consistent with §6 of the handoff: the
+  fallback for this ship is the committed source, not a saved image. Workers kept their own copy of
+  `bdd9f6dffc6d` until distribute replaced the tag there.
+- A warm restart (156 s) is not the same thing as the documented cold boot (1534 s); the 30-minute rule was
+  still applied from readiness, so nothing here is a cold reading.
+- Plug windows must be compared with the same composition — the accepted numbers are whole-run windows
+  including the quality phase, so these readings are comparable in kind but not tight to ±2 W.
+
+**files:** `site/bench/2026-11-29-s1-ship-check/{quality-decode-window.json,decode-only-window.json}`,
+this entry; branch `adopt-ds41f-inrepo`, range `1db6ac4..<this commit>`. Cleaned: harness copies removed
+from every container, `/tmp/wfe-s1` staging removed on all four nodes, `/tmp/s1-ship-check` and
+`/tmp/s1-decode-window` removed from the head. Lane left serving.
+
+---
+
 ## Template for the next entry
 
 ```markdown

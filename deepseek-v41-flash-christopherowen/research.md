@@ -379,7 +379,7 @@ that rank's device.
 **files:** `site/bench/2026-11-29-round2-arms/{arm1-control,arm2-3a,arm3-control,arm4-3b,arm5-control,arm6-3a3b}.json`,
 this entry; branch `adopt-ds41f-inrepo` commits `dc22a4e` (arm 2), `d0aac67` (arm 3 control), `4ebf3bd`
 (arm 4), `deb9cd4` (arm 5 control), `72d6fdc` (arm 6), `fb80e9f` (restore: keys removed) — range
-`d076aee..HEAD`; `.research/wfe-proxy/{README.md,harness.c,mkpatch.py,_roce_proxy.wfe.c}` updated, untracked.
+`55ed0e8..c083933` (base tip before the arms was `55ed0e8`); `.research/wfe-proxy/{README.md,harness.c,mkpatch.py,_roce_proxy.wfe.c}` updated, untracked.
 Restored: environment block back to its pre-arm state, containers recreated from the image, every container's
 source hash `7bd114c95a35b6a0` with only `roce_proxy-7bd114c95a35b6a0.so` in the cache, no harness artifacts
 in any container `/tmp`, `/tmp/wfe-arm` staging deleted on all four nodes. The head checkout still carries

@@ -167,6 +167,116 @@ state = shipped `=2`).
 
 ---
 
+## 2026-11-28 — clean baseline under the capped host, then the WFE gate and the A/B (lane left active)
+
+**what:** three things, in the order `.research/CONTINUATION-rebaseline-and-engine-ab.md` required them. (1) a trustworthy baseline after
+the host cap, with nothing else on the cluster; (2) the gate nobody had run — does a **GPU** store wake
+a core parked in `WFET` on this hardware; (3) the `SPARKNET_ROCE_WFE` A/B on the real workload, same
+binary in both arms, single variable.
+
+Preconditions as measured: all four nodes up 24 d 23:06 identically, load 0.30–0.54 and settled;
+`cpu-clocks.service` active on all four, `scaling_max_freq=3000000`, `auto_select=0`, governor
+`performance`, live `cpuinfo_avg_freq` 2.71–2.96 GHz (the cap is biting); GPU lock `-lgc 250,2000`
+observed as 1969–1989 MHz. Decision recorded here: **keep 2000 and re-baseline** — the A/B needs
+internal consistency, not comparability with the pre-cap `2026-11-22` receipt, which becomes
+reference-only.
+
+Baseline (`bin/spark bench --full`, ≥30 min warm, engine at rest afterwards): prose c1 76.0 ±3.8,
+c2 129.3 ±3.5, c4 236.6 ±3.4, c8 372.5 ±4.4, c16 559.0 ±3.2 tok/s; code c1 97.8 ±0.7 … c16 726.9 ±0.6;
+prefill 131072 → 7708.5 ±0.4 tok/s; prefix replay cold 4.214 s / warm 0.268 s, hit 0.99; quality 5/5;
+admission pass, peak KV 5 %; thermal slowdown 0.0 ms on all four.
+
+Per-node profile at rest, right after the bench (container cores over 30 s, thread shares over 20 s):
+
+| node | container cores | `sparknet-proxy` | `VLLM::Worker` | `Worker_TP` | `engram-reader` | hottest zone | GPU temp |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| spark-0f0b | 0.10 | 7.0 % | — | — | — | 58.4 °C | 55 °C |
+| spark-6d14 | 0.91 | 98.9 % | 10.7 % | 8.5 % | 2.1 % | 63.7 °C | 57 °C |
+| spark-6d90 | 1.19 | 93.2 % | 14.7 % | 7.0 % | 2.8 % | 65.2 °C | 59 °C |
+| spark-6d24 | 1.16 | 45.6 % | 18.2 % | 2.8 % | 2.6 % | 57.8 °C | 54 °C |
+
+**measured before/after — the gate (the decision that mattered).** Head node, waiter pinned to core 12,
+lane down, `HWCAP2_WFXT=1`, CNTFRQ 1 GHz, GB10 `sm_121`:
+
+| arm | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| `spin` (ldr) — reference | 451.39 µs | 452.08 | 461.66 |
+| `ldxr + wfet` (armed monitor, GPU writer) | **451.07 µs** | 452.21 | 464.02 |
+| `ldr + wfet` (no monitor) — negative control | 519.73 µs | 573.95 | 583.01 |
+
+Short window (`n=500 gpu_delay=40000`): spin 93.38 / armed **93.18** / no-monitor 126.51 µs p50. The
+timed window includes the GPU-side delay, so `spin` is the floor; the armed arm matches it to 0.3 µs at
+both sizes while the control sits +68 µs / +33 µs above it (event-stream tick granularity). **The GPU
+store does wake a core parked in WFET on this hardware** — the mechanism the patch depends on is real,
+and the negative control is what makes that reading non-ambiguous. Caveat: measured on core 12, which
+is not in the capped P-core set (`scaling_max_freq` 2808000 vs 3000000); deployment pins to the big
+cluster via `SPARKNET_ROCE_PROXY_CPU=big`. The A/B's per-rank `roce_stat(7)=1` covers that gap (the
+patch refuses rather than executing WFET blind).
+
+**measured before/after — the A/B.** Same patched binary in both arms (`roce_proxy-2a48d932b0b028d2.so`,
+73,696 B against the image's 73,664 B at `7bd114c95a35b6a0`), so the only difference is the environment
+key. Engagement on all four ranks: `roce_stat(7)=1` with `=1`, `0` with the key absent, layout bytes
+identical, no WFXT refusal. Identical load in both arms — `bin/spark bench --suites quality,decode
+--seed 7 --min-samples 3 --max-samples 3 --cool-below 0`, ≥30 min warm, nothing else on the cluster:
+
+| node | board max, WFE=1 | board max, control | Δ | GPU max | thermal slowdown |
+|---|---:|---:|---:|---:|---:|
+| spark-0f0b | 59.6 °C | 64.7 °C | **−5.1** | 56.0 / 57.0 | 0.0 ms both |
+| spark-6d14 | 57.4 | 61.6 | **−4.2** | 55.0 / 56.0 | 0.0 |
+| spark-6d90 | 58.4 | 62.9 | **−4.5** | 55.0 / 56.0 | 0.0 |
+| spark-6d24 | 58.0 | 63.3 | **−5.3** | 54.0 / 55.0 | 0.0 |
+
+Quality 5/5 in both arms. But the latency half went the other way — `ttft` mean (max in brackets):
+prose-c1 0.190 [0.200] vs control 0.189 [0.191]; prose-c2 **0.408 [0.630]** vs 0.325 [0.345];
+prose-c4 0.405 [0.472] vs 0.376 [0.391]; prose-c8 0.448 [0.457] vs 0.448 [0.456];
+prose-c16 **0.656 [0.787]** vs 0.594 [0.603]; code points equal or slightly worse (c8 0.503 vs 0.473).
+Decode step times are inside the noise at n=3 per point (prose-c2 ±109 %, code-c8 ±62 %).
+
+Verdict against the handoff's own criterion — *"a cooler engine that reintroduces tail stalls is a
+regression"* — this **does not pass as patched**: ~4–5 °C cooler on every node, but consistently later
+first token (up to +83 ms mean, +285 ms max at prose-c2), which is exactly the documented behavioural
+delta of the park (idle CQ drain moves from µs to ~64 ms because the loop drains every 64 outer
+iterations and each park slice is 1 ms). The fix that was deliberately left out of the patch — a shorter
+slice (~100 µs) or a wall-clock drain deadline instead of every-64-iterations — is the next thing to
+measure, not this A/B re-run. Shipping (item 4) stays unopened; no image rebuild, no new tree label,
+nothing `docker cp`ed left on any node.
+
+**Watts were not measured.** No host power rail exists on these units (no `powercap`, no PDC, `hwmon`
+exposes temperature only); `nvidia-smi` power is the GPU alone — 19.4–23.2 W in these runs, a fraction of
+the SoC. Thermals and core shares are the admissible physical signals here.
+
+**gotchas:**
+- `/proc` CPU accounting cannot see a WFET park: spin, armed and unarmed all account 100 % because a
+  parked thread is still on-CPU to the scheduler (the earlier probe showed nanosleep at 2 %). So §5's
+  "sparknet-proxy core share should drop" is not an admissible criterion — the arm readings (100 % on all
+  four with the park engaged) are consistent with the mechanism, not evidence against it. Thermals are the
+  metric.
+- The deploy recipe in the handoff cannot work as written: `_proxy.py:21` hashes **the source file it
+  reads at runtime** (`Path(__file__).with_name("_roce_proxy.c")`, image layer), so a pre-built patched
+  `.so` under its own hash is never looked up; `bin/start.sh` always passes `--replace`, which recreates
+  the container from the image and erases the `docker cp`; and the env switch itself needs a recreation.
+  The patch therefore has to be applied inside a container that survives — `docker restart` preserves both
+  the writable layer and the env — which is what this session did, in worker-first order 3,2,1,0 with all
+  four restarted simultaneously so the ranks re-form together.
+- `cluster sync --apply` detaches every node's checkout at the deployment commit, and `bin/start.sh`
+  refuses a detached head (exit 4). Reattach to `adopt-ds41f-inrepo` before starting.
+- The harness hard-codes rank 0's GID subnet (`10.10.1.0/24`); ring slots have their own `/24`
+  (`10.10.3.0`, `10.10.4.0`), so ranks 2 and 3 need the override — added as `WFE_HARNESS_GIDNET` in
+  `.research/wfe-proxy/harness.c`.
+- The head-node spread (2.28/2.26/2.22/1.80 cores) does not reproduce at true rest, and the head is no
+  longer the hottest node — both are consistent with earlier contamination (previous sessions were served
+  by this lane, so their "at rest" numbers were measured under traffic). Items 9 and 10 stay open as
+  observations, not as facts.
+
+**files:** `site/bench/2026-11-28-capped-host-baseline/baseline.json`,
+`site/bench/2026-11-28-wfe-ab/{arm1-SPARKNET_ROCE_WFE-1.json,arm2-control-unset.json}`, this entry;
+branch `adopt-ds41f-inrepo` commits `4ed7763` (the A/B env key) and `2aa1d95` (its removal — the final
+committed environment block is the original one); `.research/wfe-proxy/{README.md,harness.c}` updated,
+untracked. Containers restored from the image by `bin/stop.sh` + `bin/start.sh`; `/tmp/wfe-arm` staging
+and the probe binary removed from every node.
+
+---
+
 ## Template for the next entry
 
 ```markdown

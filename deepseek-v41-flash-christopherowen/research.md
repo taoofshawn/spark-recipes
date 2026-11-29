@@ -167,6 +167,329 @@ state = shipped `=2`).
 
 ---
 
+## 2026-11-28 — clean baseline under the capped host, then the WFE gate and the A/B (lane left active)
+
+**what:** three things, in the order `.research/CONTINUATION-rebaseline-and-engine-ab.md` required them. (1) a trustworthy baseline after
+the host cap, with nothing else on the cluster; (2) the gate nobody had run — does a **GPU** store wake
+a core parked in `WFET` on this hardware; (3) the `SPARKNET_ROCE_WFE` A/B on the real workload, same
+binary in both arms, single variable.
+
+Preconditions as measured: all four nodes up 24 d 23:06 identically, load 0.30–0.54 and settled;
+`cpu-clocks.service` active on all four, `scaling_max_freq=3000000`, `auto_select=0`, governor
+`performance`, live `cpuinfo_avg_freq` 2.71–2.96 GHz (the cap is biting); GPU lock `-lgc 250,2000`
+observed as 1969–1989 MHz. Decision recorded here: **keep 2000 and re-baseline** — the A/B needs
+internal consistency, not comparability with the pre-cap `2026-11-22` receipt, which becomes
+reference-only.
+
+Baseline (`bin/spark bench --full`, ≥30 min warm, engine at rest afterwards): prose c1 76.0 ±3.8,
+c2 129.3 ±3.5, c4 236.6 ±3.4, c8 372.5 ±4.4, c16 559.0 ±3.2 tok/s; code c1 97.8 ±0.7 … c16 726.9 ±0.6;
+prefill 131072 → 7708.5 ±0.4 tok/s; prefix replay cold 4.214 s / warm 0.268 s, hit 0.99; quality 5/5;
+admission pass, peak KV 5 %; thermal slowdown 0.0 ms on all four.
+
+Per-node profile at rest, right after the bench (container cores over 30 s, thread shares over 20 s):
+
+| node | container cores | `sparknet-proxy` | `VLLM::Worker` | `Worker_TP` | `engram-reader` | hottest zone | GPU temp |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| spark-0f0b | 0.10 | 7.0 % | — | — | — | 58.4 °C | 55 °C |
+| spark-6d14 | 0.91 | 98.9 % | 10.7 % | 8.5 % | 2.1 % | 63.7 °C | 57 °C |
+| spark-6d90 | 1.19 | 93.2 % | 14.7 % | 7.0 % | 2.8 % | 65.2 °C | 59 °C |
+| spark-6d24 | 1.16 | 45.6 % | 18.2 % | 2.8 % | 2.6 % | 57.8 °C | 54 °C |
+
+**measured before/after — the gate (the decision that mattered).** Head node, waiter pinned to core 12,
+lane down, `HWCAP2_WFXT=1`, CNTFRQ 1 GHz, GB10 `sm_121`:
+
+| arm | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| `spin` (ldr) — reference | 451.39 µs | 452.08 | 461.66 |
+| `ldxr + wfet` (armed monitor, GPU writer) | **451.07 µs** | 452.21 | 464.02 |
+| `ldr + wfet` (no monitor) — negative control | 519.73 µs | 573.95 | 583.01 |
+
+Short window (`n=500 gpu_delay=40000`): spin 93.38 / armed **93.18** / no-monitor 126.51 µs p50. The
+timed window includes the GPU-side delay, so `spin` is the floor; the armed arm matches it to 0.3 µs at
+both sizes while the control sits +68 µs / +33 µs above it (event-stream tick granularity). **The GPU
+store does wake a core parked in WFET on this hardware** — the mechanism the patch depends on is real,
+and the negative control is what makes that reading non-ambiguous. Caveat: measured on core 12, which
+is not in the capped P-core set (`scaling_max_freq` 2808000 vs 3000000); deployment pins to the big
+cluster via `SPARKNET_ROCE_PROXY_CPU=big`. The A/B's per-rank `roce_stat(7)=1` covers that gap (the
+patch refuses rather than executing WFET blind).
+
+**measured before/after — the A/B.** Same patched binary in both arms (`roce_proxy-2a48d932b0b028d2.so`,
+73,696 B against the image's 73,664 B at `7bd114c95a35b6a0`), so the only difference is the environment
+key. Engagement on all four ranks reported as `roce_stat(7)=1` with `=1`, `0` with the key absent,
+layout bytes identical, no WFXT refusal — **prose only, not in the receipts** (they carry no `wfe` or
+`roce_stat` field; the `.so` digest differing from the image's is the machine-checkable trace).
+Identical load in both arms — `bin/spark bench --suites quality,decode --seed 7 --min-samples 3
+--max-samples 3 --cool-below 0`, ≥30 min warm, nothing else on the cluster. Quality 5/5 both arms,
+0 failed requests.
+
+| node | board max, WFE=1 | board max, control | Δ | GPU max | thermal slowdown |
+|---|---:|---:|---:|---:|---:|
+| spark-0f0b | 59.6 °C | 64.7 °C | −5.1 | 56.0 / 57.0 | 0.0 ms both |
+| spark-6d14 | 57.4 | 61.6 | −4.2 | 55.0 / 56.0 | 0.0 |
+| spark-6d90 | 58.4 | 62.9 | −4.5 | 55.0 / 56.0 | 0.0 |
+| spark-6d24 | 58.0 | 63.3 | −5.3 | 54.0 / 55.0 | 0.0 |
+
+**Correction 2026-11-29 (verification pass over the same receipts).** This entry first read the A/B as
+"cooler but ttft worse, does not pass". Two of those three readings do not survive the check:
+
+1. **The thermal delta is not attributable to the patch, and the claim is withdrawn.** The control arm
+   is one unpatched boot; the *baseline* run is another unpatched boot of the same build, and it ran
+   **hotter than both arms** — max system 75.6 / 70.7 / 72.5 / 71.7 °C. Two unpatched runs therefore
+   span 64.7 → 75.6 °C on the head, i.e. the unpatched-to-unpatched spread (10.9 °C) is larger than the
+   claimed effect (4–5 °C). The honest statement is "the WFE arm ran cooler than the control arm in this
+   pair", not "the patch cools the engine by 4–5 °C". A paired comparison would need alternating arms.
+2. **The ttft difference is a whole-round excursion, not a per-request tail.** Per-request `ttft_s`
+   grouped by sample round, WFE=1 arm: prose-c16 round 1 = all 16 requests 0.72–0.79 s while rounds 0
+   and 2 sit at 0.60; code-c8 round 2 = all 8 requests >0.55 s while rounds 0–1 sit at 0.48; prose-c4
+   round 2 = 2 of 4 at 0.47. The slow requests are never scattered — they are an entire round. A park
+   that adds per-request latency cannot slow 16 of 16 concurrent streams together and leave the
+   neighbouring round untouched.
+   **The baseline does the same thing with no patch**: its prose-c16 rounds 32 and 36 show 15 of 16
+   requests at 0.67 s against 0.60 in the other 38 rounds. So this excursion mode is a property of the
+   testbed at n=3 rounds, not of `SPARKNET_ROCE_WFE`. The means quoted earlier (prose-c16 0.656 vs
+   0.594) are that one round averaged in; the *medians* are 0.601 vs 0.599.
+3. **The A/B could not have resolved the effect it was asked about.** `--min-samples 3 --max-samples 3`
+   produced CIs of ±85 % (prose-c2 tps) and ±51 % (code-c8) in the WFE arm against ±2.6 % and ±0.19 %
+   in control. A ±85 % point cannot be compared with a ±2.5 % point.
+
+What the A/B therefore supports: **the patch runs, engages, produces correct output, and is not
+evidently slower on medians**. It does **not** support a thermal benefit claim, and it does not
+show a latency regression. The entry's original verdict is retracted in both directions.
+
+Still unmeasured, and the reason the item stays open: whether a shorter park slice (~100 µs) or a
+wall-clock drain deadline (instead of draining every 64 outer iterations) removes the ~64 ms idle
+CQ-drain delta documented in `.research/wfe-proxy/README.md`. That is the next round's job, with
+`--min-samples ≥ 6` and round-aware analysis.
+
+**Watts were not measured.** No host power rail exists on these units (no `powercap`, no PDC, `hwmon`
+exposes temperature only); `nvidia-smi` power is the GPU alone — 19.4–23.2 W in these runs, a fraction of
+the SoC. Thermals and core shares are the admissible physical signals here.
+
+**gotchas:**
+- `/proc` CPU accounting cannot see a WFET park: spin, armed and unarmed all account 100 % because a
+  parked thread is still on-CPU to the scheduler (the earlier probe showed nanosleep at 2 %). So §5's
+  "sparknet-proxy core share should drop" is not an admissible criterion — the arm readings (100 % on all
+  four with the park engaged) are consistent with the mechanism, not evidence against it. Thermals are the
+  metric.
+- The deploy recipe in the handoff cannot work as written: `_proxy.py:21` hashes **the source file it
+  reads at runtime** (`Path(__file__).with_name("_roce_proxy.c")`, image layer), so a pre-built patched
+  `.so` under its own hash is never looked up; `bin/start.sh` always passes `--replace`, which recreates
+  the container from the image and erases the `docker cp`; and the env switch itself needs a recreation.
+  The patch therefore has to be applied inside a container that survives — `docker restart` preserves both
+  the writable layer and the env — which is what this session did, in worker-first order 3,2,1,0 with all
+  four restarted simultaneously so the ranks re-form together.
+- `cluster sync --apply` detaches every node's checkout at the deployment commit, and `bin/start.sh`
+  refuses a detached head (exit 4). Reattach to `adopt-ds41f-inrepo` before starting.
+- The harness hard-codes rank 0's GID subnet (`10.10.1.0/24`); ring slots have their own `/24`
+  (`10.10.3.0`, `10.10.4.0`), so ranks 2 and 3 need the override — added as `WFE_HARNESS_GIDNET` in
+  `.research/wfe-proxy/harness.c`.
+- The head-node spread (2.28/2.26/2.22/1.80 cores) does not reproduce at true rest, and the head is no
+  longer the hottest node — both are consistent with earlier contamination (previous sessions were served
+  by this lane, so their "at rest" numbers were measured under traffic). Items 9 and 10 stay open as
+  observations, not as facts.
+
+**files:** `site/bench/2026-11-28-capped-host-baseline/baseline.json`,
+`site/bench/2026-11-28-wfe-ab/{arm1-SPARKNET_ROCE_WFE-1.json,arm2-control-unset.json}`, this entry;
+branch `adopt-ds41f-inrepo` commits `4ed7763` (the A/B env key) and `2aa1d95` (its removal — the final
+committed environment block is the original one), `d6394b8`/`d076aee` (entry + receipts), and the
+2026-11-29 correction in this entry; `.research/wfe-proxy/{README.md,harness.c}` updated, untracked.
+Containers restored from the image by `bin/stop.sh` + `bin/start.sh`; `/tmp/wfe-arm` staging and the
+probe binary removed from every node.
+
+---
+
+## 2026-11-29 — round 2: configurable park slice and a wall-clock CQ drain deadline, six alternating arms (no acceptance)
+
+**what:** the two round-2 changes to the `SPARKNET_ROCE_WFE` proxy patch, both in the patched source
+(`.research/wfe-proxy/_roce_proxy.wfe.c`, regenerated by `mkpatch.py`, 202-line patch):
+
+- **3a** — park slice from env: `SPARKNET_ROCE_WFE_SLICE_US`, default **100 µs** (the round-1 fixed
+  `ROCE_WFE_SLICE_NS = 1000000` was a hard-coded 1 ms). At the original `idle % 64` cadence that turns the
+  ~64 ms idle drain latency into ~6.4 ms while still exiting the park on a GPU store within ~0.5 µs.
+- **3b** — drain on a wall-clock deadline: `SPARKNET_ROCE_WFE_DRAIN_US`, default **0** = the original
+  `idle % 64` rule, so 3b is an arm rather than a re-tune; when engaged, `next_drain = roce_cntvct() +
+  c->wfe_drain` and `idle` only drives the long-idle `nanosleep`. Design intent: fault-detection latency
+  stops depending on how the park slices.
+- Knobs are read **only when the park is engaged**, so with `SPARKNET_ROCE_WFE` off the idle branch is
+  byte-for-byte the original code. `parse_us_env()` refuses non-integer, out-of-range (>1000000) and
+  zero-for-slice values through the proxy error string naming the variable. `roce_stat(8)`/`roce_stat(9)`
+  report the resolved µs, only when engaged.
+- Build: head-node gcc 13.3 with the lane's runtime flags plus `-Wall -Wextra` → clean, exit 0, 73,800 B
+  (image build 73,664 B); the original source builds clean under the same flags; 15 exported symbols
+  identical by name. The image was not rebuilt.
+
+**arms** — one commit per arm config in `upstream/config/cluster.json` `.environment` (inherited by
+`tp4-ring-4k`), nodes pulled to the pushed commit, bench on the head with `--seed 7 --min-samples 6
+--max-samples 8 --cool-below 0`, ≥30 min warm measured from engine start. Alternating order because any
+thermal reading requires alternating arms:
+
+| arm | config | rounds | excursion rounds (point rule / run rule) | rate | run median ttft |
+|---|---|---:|---:|---:|---:|
+| 1 control | switch off, image source | 78 | 5 / 2 | 6.4 % | 0.5655 |
+| 2 3a | `=1`, SLICE_US=100, no deadline | 72 | 2 / 6 | 2.8 % | 0.5771 |
+| 3 control | off | 76 | 4 / 7 | 5.3 % | 0.5656 |
+| 4 3b | `=1`, SLICE_US=1000, DRAIN_US=2000 | 74 | 2 / 3 | 2.7 % | 0.5887 |
+| 5 control | off | 76 | 5 / 8 | 6.6 % | 0.5890 |
+| 6 3a+3b | `=1`, SLICE_US=100, DRAIN_US=2000 | 74 | 3 / 3 | 4.1 % | 0.5928 |
+
+Quality 5/5 and 0 failed requests on every arm; thermal slowdown 0.0 ms on every arm, every node.
+
+**acceptance table** (the four criteria as written):
+
+| criterion | result |
+|---|---|
+| park engages | `roce_stat(7)=1` on all four ranks for arms 2, 4, 6, with the resolved knobs read in read-only mode matching the committed config (`100/0`, `1000/2000`, `100/2000`) |
+| correctness | quality 5/5, 0 failed requests, all six arms |
+| no excursion growth | no patch arm exceeds the control rates — but the controls disagree with each other by 5.3–6.6 %, and the per-arm gap is one or two rounds at n≈74, so this holds only as "not exceeded", **not** as an improvement |
+| no median regression | every per-point round median sits inside that point's own control-to-control spread (spreads 0.4–1.4 %; arm deltas −1.3 … +1.2 %) |
+
+WFET wake was proven by the round-1 gate; it was not re-run because the kernel/driver pin is unchanged and
+no park arm showed a missing wake (no stalls, zero failed requests). **Nothing here is accepted for
+shipping**: the latency side is inside noise, so the only signal is thermal, and that cannot be converted
+into the patch's actual promise without an external meter. The patch is therefore **not** recorded as site
+patch #5; it stays unshipped pending explicit acceptance.
+
+**thermals** (board max °C per node, alternating arms). Control-to-control spread: 1.1 °C mean between arms
+1 and 3, 0.5 °C mean between arms 3 and 5. Against the mean of their flanking controls: arm 2 −4.1…−5.3
+(mean −4.7), arm 4 −2.5…−3.8 (mean −3.3), arm 6 −3.3…−4.9 (mean −4.2). Every patch arm is below every
+control, which is directional evidence of a park-related thermal effect — but it is one run per arm, the
+arms ran sequentially through the day so ambient drift is not controlled, and **watts were not measured**:
+these hosts have no power rail (no `powercap`, no PDC, `hwmon` exposes temperature only), so the receipts'
+`power max` (19.97–22.4 W) is the GPU rail alone, a fraction of the SoC.
+
+**engagement/verification method**: per arm, inside each container — `printenv` for the keys, `sha256sum` of
+the runtime source (first 16 = the cache name `_proxy.py` keys by), the listing of `/opt/sparknet/roce`
+(the engine builds its own `.so` there at first collective use), then the harness in **read-only mode** on
+that rank's device.
+
+**gotchas:**
+- A `roce_stat` read taken after `main()` reflects the harness's own environment, because the cases
+  setenv/unsetenv as they run — arm 2's first reading matched its config only by coincidence (its values are
+  the defaults) and arm 4's first reading was wrong (`100/0` instead of `1000/2000`). Read-only mode
+  (`WFE_HARNESS_READ_ONLY=1`) mutates nothing and reports what the process inherited; it must run **after**
+  `dlopen`/`dlsym` (it segfaults before, `p_stat` is NULL). Stale harness binaries in the worker containers
+  also produced full-case output until each container was rebuilt.
+- `/opt/sparknet/roce` is **not** a bind mount on this lane — the container's only mount is
+  `{checkout}/cache` → `/cache`. So `bin/stop.sh` + `bin/start.sh` drops a patched build by itself; the
+  restore check is the source hash plus the cache listing, not a host-side delete. (The round-2 plan said it
+  was a bind mount; that was wrong for this recipe.)
+- `pgrep -a -x python3` for the pre-bench guard must match `bin/spark`: matching the pattern's own shell line
+  or the engine's `multiprocessing.resource_tracker` produced two false refusals.
+
+**files:** `site/bench/2026-11-29-round2-arms/{arm1-control,arm2-3a,arm3-control,arm4-3b,arm5-control,arm6-3a3b}.json`,
+this entry; branch `adopt-ds41f-inrepo` commits `dc22a4e` (arm 2), `d0aac67` (arm 3 control), `4ebf3bd`
+(arm 4), `deb9cd4` (arm 5 control), `72d6fdc` (arm 6), `fb80e9f` (restore: keys removed) — range
+`55ed0e8..c083933` (base tip before the arms was `55ed0e8`); `.research/wfe-proxy/{README.md,harness.c,mkpatch.py,_roce_proxy.wfe.c}` updated, untracked.
+Restored: environment block back to its pre-arm state, containers recreated from the image, every container's
+source hash `7bd114c95a35b6a0` with only `roce_proxy-7bd114c95a35b6a0.so` in the cache, no harness artifacts
+in any container `/tmp`, `/tmp/wfe-arm` staging deleted on all four nodes. The head checkout still carries
+two untracked NVFP4-lane bench files (`glm-v53-flash-nvfp4-tp4-switchless/upstream/bench/bringup-20261015-*`);
+`doctor --live` still prints the kernel-drift WARNs (workers `7.0.0-1019-nvidia-64k`, head
+`6.17.0-1032-nvidia`) — pre-existing, untouched here.
+
+---
+
+## 2026-11-29 — S1 shipped: image rebuilt with the WFE park, distributed, booted, gated (lane left active)
+
+**what:** the deployment pass for site patch S1 — rebuild the image so it carries the patch,
+distribute, boot, and prove the park engages plus the saving is present on a fresh boot. No new
+measurement campaign: the six-arm A/B and the 2026-11-30 plug correlation are accepted, so this entry
+records a single confirmation window, not an argument.
+
+Preconditions as measured (node clocks, UTC): branch `adopt-ds41f-inrepo` clean at `1db6ac4` == origin.
+**All four node checkouts were stale at `14450fb`** — pulled to `1db6ac4`; that is the precondition this
+ship actually hinged on, because a stale node builds the pre-patch sparknet tree and the label check only
+fails after ~17 minutes. `cpu-clocks.service` active on all four (`cpu5 auto_select=0`,
+`scaling_max_freq=3000000`, governor `performance` on 5–9,15–19); `nvidia-gpu-clocks.service` active and
+enabled on all four with `-lgc 250,2000`, observed SM clocks 1969–1989 MHz. Known-good fallback state
+before the stop: image `sha256:bdd9f6dffc6d…`, `/v1/models` 200, no `SPARKNET_ROCE_WFE*` keys in the
+running container env. Head MemAvailable 24.13 GiB while serving → **116.0 GiB after `bin/stop.sh`**
+(logs captured to `logs/20261129-133125-spark-*-spark-ds41f.log`, 4931/135/135/135 lines, containers
+removed).
+
+**build.** `build prepare` printed all five trees equal to the lock: vllm `8fc99ca7546c`, nccl
+`6af10aa730a6`, tilelang `741806c73571`, tile_kernels `cb2fa41c8af2`, **sparknet
+`326f1bb5200a7f52baf18c14d88da2409a29e3d3`** with patch head `f56c7c451507e8ee53ce8521bf67460c47d1cb4d`
+(from the toolchain, not hand-computed). **sparknet proxy ABI 10** — printed both by the build check and
+by the GPU smoke, so the wire contract is unchanged. New image: **`sha256:5c6222b680faea9d021bf137cf15ac112685ae668b40559e1e01048cb0f98156`**
+(`spark-ds41f:1120`, `org.opencontainers.image.revision = 1db6ac4`). Wall 61 s — build-cache hit, not a
+shortened compile; lowest MemAvailable during the guarded build 114.7 GiB. CUDA/TileLang/GPU import
+smokes all passed.
+
+**distribute.** Identical image ID on all four nodes (`5c6222b680fa`), checkouts still attached at
+`1db6ac4`. First pass was cut by my own 900 s job deadline after head + `spark-6d14`; the rerun loaded
+`spark-6d90` and `spark-6d24` (wall 1540 s).
+
+**boot.** `./bin/start.sh` at `2026-11-29T19:18:39Z`: guard clear, launch order 3→2→1→0, startup guards
+then steady guards on all four. API ready at **+156.1 s** — a warm restart, not the ~1534 s cold boot,
+because the JIT caches are host bind-mounts (`/cache/spark-ds41f/jit/*`) and survived the image swap.
+First load window started `19:52:09Z`, i.e. more than 30 minutes after readiness.
+
+**gates.** G1 one entry `deepseek-v41-flash` @ `max_model_len 1048576`. G2 `"The capital of France is
+Paris."` verbatim. G3 forced tool call with thinking on → `get_weather`, arguments `{"city": "Paris"}`
+valid JSON, `finish_reason stop`; thinking confirmed separately (`reasoning` content + 11 reasoning
+tokens) — the grammar-bitmask assert that killed the engine in 2026-10 is not back. G4 emoji+CJK probe
+returned character for character (exact string match). G5 **0 `NCCL WARN`** on all four containers.
+G7 mean acceptance length over the ten decode points: **1.3064** (quality+decode window), 1.5114 in the
+decode-only window; **0 failed requests** in both. G8 a 993,108-token prompt accepted and answered —
+needle line returned verbatim, MemAvailable 24.80 → 24.20 GiB on the head. G9 the NVFP4 lane's
+`start.sh --dry-run` refused with exit 1 naming `spark-ds41f` on all four nodes. Fabric gates re-run
+while the lane was down: `site/gate-gid-slot.sh` PASS 16/16, `preflight.sh` ALL CHECKS PASS, contract
+digest `ebb9733317a4…`.
+
+**S1-a — park engaged, all four ranks.** Runtime source hash in every container is now
+`roce_proxy-da969d7f89669a87.so` (73,792 B) — the patched tree, not the pre-patch `7bd114c95a35b6a0`.
+Read-only harness (`WFE_HARNESS_READ_ONLY=1`, run after `dlopen`) against each rank's routed PF:
+
+| rank | node | device / GID net | stat(7) | stat(8) | stat(9) |
+|---|---|---|---|---|---|
+| 0 | spark-0f0b | `rocep1s0f0` / 10.10.1.0 | **1** | 1000 | 2000 |
+| 1 | spark-6d14 | `rocep1s0f0` / 10.10.1.0 | **1** | 1000 | 2000 |
+| 2 | spark-6d90 | `rocep1s0f1` / 10.10.2.0 | **1** | 1000 | 2000 |
+| 3 | spark-6d24 | `rocep1s0f0` / 10.10.3.0 | **1** | 1000 | 2000 |
+
+`printenv` carries `SPARKNET_ROCE_WFE=1`, `SLICE_US=1000`, `DRAIN_US=2000` in all four containers.
+
+**S1-b — power, and the honest reading.** Plugs (`kasa_power_watts`, samples > 80 W, same method as the
+accepted correlation):
+
+| window | per-node mean (W) | four-node sum |
+|---|---|---|
+| quality+decode `19:52:09→19:59:46Z` | 92.32 / 90.57 / 93.01 / 92.31 | **368.21 W** |
+| decode-only `20:01:02→20:08:50Z` | 92.17 / 92.91 / 95.10 / 91.20 | **371.38 W** |
+
+Both are **below the accepted control band** (379.45–383.50 W) by 11.2 and 8.1 W respectively, so the
+saving is present on a fresh boot — but neither lands at the accepted point reading of 361.92 W: they sit
++6.3 and +9.5 W above it, which is larger than the recorded control-to-control spread (4.05 W). So the
+defensible statement is "the park engages and the draw is below the control band", not "−19.6 W measured
+again". The non-additivity suspicion in the handoff does not apply here: S1-a confirms this boot is
+exactly arm 4 (1000/2000). No off-arm was run — that would re-argue an accepted result; if the gap needs
+resolving, `SPARKNET_ROCE_WFE=0` + pull + stop + start isolates park-vs-build for free. Thermals during
+the two windows: board max 62.5 / 59.7 / 61.3 / 60.4 °C and 64.7 / 61.7 / 62.8 / 61.7 °C, thermal slowdown
+0.0 ms on all four; GPU-rail power max 19.76–22.43 W (the GPU alone, not the plug).
+
+**gotchas**
+- `--apply` requires the profile named: `bin/spark --cluster-config config/cluster.json build image --apply`
+  refuses otherwise ("name the profile").
+- `build prepare --only sparknet` is a partial preparation; `build image` then refuses with
+  "not prepared; run bin/spark build prepare" — the full prepare is required (it re-verifies the wheel and
+  cuda-toolkit debs against the lock, 23 downloaded here).
+- The tooling will not overwrite an existing tag ("pass --tag with a new tag rather than overwrite it"),
+  so the pre-patch image had to be removed on the head. That is consistent with §6 of the handoff: the
+  fallback for this ship is the committed source, not a saved image. Workers kept their own copy of
+  `bdd9f6dffc6d` until distribute replaced the tag there.
+- A warm restart (156 s) is not the same thing as the documented cold boot (1534 s); the 30-minute rule was
+  still applied from readiness, so nothing here is a cold reading.
+- Plug windows must be compared with the same composition — the accepted numbers are whole-run windows
+  including the quality phase, so these readings are comparable in kind but not tight to ±2 W.
+
+**files:** `site/bench/2026-11-29-s1-ship-check/{quality-decode-window.json,decode-only-window.json}`,
+this entry; branch `adopt-ds41f-inrepo`, range `1db6ac4..<this commit>`. Cleaned: harness copies removed
+from every container, `/tmp/wfe-s1` staging removed on all four nodes, `/tmp/s1-ship-check` and
+`/tmp/s1-decode-window` removed from the head. Lane left serving.
+
+---
+
 ## Template for the next entry
 
 ```markdown

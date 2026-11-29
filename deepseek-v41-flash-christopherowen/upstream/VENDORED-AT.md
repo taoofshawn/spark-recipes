@@ -40,6 +40,27 @@ assumed it was. Scripts: `.research/spark-ds41f-adoption/scratch/patches/`.
 pin dropped, `tp4-ring-4k` added, served name). It is a **site file**, not a patch: the
 release lock lives in `releases/spark-ds41f-1120/cluster.json` and is untouched.
 
+### Site patch S1 — the sparknet WFE park (a *build-series* patch, not a checkout patch)
+
+Distinct from O1–O4 above: those edit the vendored tooling; this one extends the sparknet
+source series the image is built from, so it changes `local.spark-ds41f.sparknet.tree`.
+
+| | |
+|---|---|
+| file | `experiments/2026-10-26-spark-ds41f-candidate/candidate-55/sparknet/0004-perf-oneshot-park-the-RoCE-proxy-on-the-doorbell-wi.patch` |
+| series | appended as line 4 of that directory's `series` |
+| changes | `sparknet/oneshot/_roce_proxy.c` only: `SPARKNET_ROCE_WFE=1` parks the proxy thread on the GPU-written doorbell with `LDXR`+`WFET` instead of spin-polling; `SPARKNET_ROCE_WFE_SLICE_US` (default 1000) and `SPARKNET_ROCE_WFE_DRAIN_US` (default 2000) are its knobs; `roce_stat(7)/(8)/(9)` report engagement and the resolved values |
+| identifiers | `patch_head f56c7c4515`, `expected_tree 326f1bb5200a`, `patchset_sha256 213bc99292…`, `patch_count 4` |
+| what breaks without it | nothing — with `SPARKNET_ROCE_WFE` unset the idle branch is byte-for-byte the pre-patch code. It is a measured power optimisation, not a correctness fix |
+| measured | −19.6 W four-node active load (−5.1 %) against flanking controls agreeing to 4.05 W; no latency cost (per-point median deltas ≤ 1.8 %); research.md 2026-11-29 + the 2026-11-30 plug correlation |
+| why it is a series patch | the proxy `.c` is compiled at **runtime** by `_proxy.py`, hashing the source file it reads; a `docker cp` is erased by `bin/start.sh --replace`, so the only durable route is the build series |
+
+Re-applying after a re-vendor: copy the patch into that directory and append its name to
+`series`. Then `bin/spark build prepare --lock --only sparknet` re-derives `patch_head` and
+`expected_tree` — **do not hand-write those two**, `git am` hashes depend on the committer
+identity the toolchain pins (`PATCH_COMMITTER`, `build.py:325`); a locally computed head will
+differ and `build prepare` will refuse the series.
+
 ### Verify a re-vendor
 
 ```bash

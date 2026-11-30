@@ -490,6 +490,42 @@ from every container, `/tmp/wfe-s1` staging removed on all four nodes, `/tmp/s1-
 
 ---
 
+## Open items — the live list (updated 2026-11-30)
+
+This is the **durable** list; `.research/` is gitignored scratch and its handoffs are working
+documents, not the record. The WFE work is complete and shipped (S1); nothing below blocks the lane.
+
+### Outside this repo — host, owned by `ansible-sparks`
+
+| item | state | consequence |
+|---|---|---|
+| **`cpu-clocks.service` has never survived a reboot** | installed 2026-11-27, applied live; uptime is 3 weeks 5 days, so no boot has tested it. `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or post-boot check exists** | after any reboot or DGX OS OTA the P-core cap and `auto_select=0` may silently revert, and nothing reports it. Verify with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
+| `cpu-clocks.service` has no source of truth in this repo | node-local file; the playbook lives in `ansible-sparks` | a reimaged node loses the cap entirely |
+| GPU lock changed `-lgc 250,2100` → `250,2000` | live on all four, undocumented in this repo | every number since 2026-11-28 is at ~1976 MHz, not ~2073; the pre-cap `2026-11-22` receipt is reference-only |
+| 64 KiB kernel + memory-saver | `doctor --live` recommends both; **deliberately not adopted** (D5) | the lane stays `--unqualified-shape`. Adopting them is a host-wide change affecting every lane |
+| 8 other `doctor --live` WARNs | NVMe APST, NVMe coalescing, wifi-off, desktop services, DRM modeset, UEFI order ×2, fragmentation | all pre-existing and deliberate; do not `nmcli radio wifi off` (the mgmt network **is** `wlP9s9`) |
+
+### Engine-side, not started
+
+| item | why it is still here |
+|---|---|
+| **NCCL proxy thread** — `VLLM::Worker` at ~99 % of a core, `ncclProxyProgress` → `this_thread::yield()` | the largest remaining prize (`sparknet-proxy` was only ~55 % and is now parked). Needs a patch inside the in-image NCCL build plus a rebuild, with NCCL-init-hang as the failure mode. A separate decision |
+| energy per token | computable now from the committed receipts' `completion_tokens` plus the plug data; never computed. The forum quotes −9…−13 %; we only have watts |
+| S1-b landed +6.3 W above the accepted 361.92 W point | the shipped boot measured 368.21 W — below the 379–383 W control band but above the point reading. Records "below the band", not "−19.6 W reproduced". Resolving costs an off-arm run; not worth it |
+| `3a+3b` non-additivity (−10.8 W vs −19.6 W for 3b alone) | unexplained. Arm 4 (1000/2000) is what ships, so it is not in the delivered path. Worth noting if the power ever looks wrong |
+| E-core pinning of `VLLM::EngineCore` (`taskset -a -p -c 0-4,10-14`) | never tried on this lane. Cheap, revertible; jetspark measured −30 % when the *whole* process moved and "no cost" for the narrow variant, so it needs its own measurement |
+| `shm_broadcast` WFE (the original forum handoff's item A) | probably never: already bounded by site patch 0821's 2 ms window and absent from `perf` |
+| our own qualified shape | none; promoting a run into `upstream/manifests/suites/` would drop `--unqualified-shape` |
+
+### Watch items
+
+| item | action |
+|---|---|
+| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. If a WFE wait lands upstream, prefer theirs and retire S1 |
+| forum `t384438` | read before any re-pin; external 4 KiB receipts appear there |
+
+---
+
 ## Template for the next entry
 
 ```markdown

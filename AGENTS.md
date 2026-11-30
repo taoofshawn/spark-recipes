@@ -136,16 +136,16 @@ own facts file (`<recipe>/site/fabric/cluster.env` or `noswitch-prep/cluster.env
 
 ## Git / workflow conventions
 
-- The working branch `glm-v53-flash-nvfp4-4x-noswitch` carries BOTH recipes (since the
-  2026-10-10 reorg). `main` = stable only; direct pushes to `main` are blocked — all
-  changes land via topic branch pushed to origin (no PR opened by agents).
+- All four recipes are merged: **`main` is the working branch** and the only branch. Direct
+  pushes to `main` are blocked by a repository rule, so changes land via a topic branch pushed
+  to origin, are merged by the owner, and the topic branch is deleted.
 - **Do NOT open PRs.** Push the commits to the topic branch and report the branch name +
   commit range; that is the stopping point. The user opens/merges PRs themselves once the
   remaining open issues are complete (previously PR #82 was opened by an agent — stop doing
   that; existing PRs stay until the user merges).
 - **Never edit files on the nodes over SSH** (`sed -i`, `scp`, heredocs). Recipe
-  changes flow: repo → topic branch (pushed) → user opens PR → main (or the working
-  branch) → `git pull` on the nodes. Node working trees stay pristine.
+  changes flow: repo → topic branch (pushed) → user merges the PR → main → `git pull` on the
+  nodes. Node working trees stay pristine.
 - **Derived-file mirrors are gitignored on the nodes** (FP8 `upstream/cluster.env`,
   `upstream/scripts/node/etc/<node>/*.yaml`): after a repo config change, copy the
   mirror + re-render on the head + `scripts/deploy.sh` FROM THE HEAD NODE (tp4ctl

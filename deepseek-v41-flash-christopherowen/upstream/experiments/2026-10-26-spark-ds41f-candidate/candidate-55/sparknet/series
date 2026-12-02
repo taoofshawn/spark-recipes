@@ -1,4 +1,1 @@
-0001-perf-oneshot-pin-RoCE-proxy-thread-to-dedicated-fast.patch
-0002-oneshot-add-single-kernel-multi-stage-pipelined-RoCE.patch
-0003-perf-oneshot-chain-the-one-shot-collectives-with-pro.patch
 0004-perf-oneshot-park-the-RoCE-proxy-on-the-doorbell-wi.patch

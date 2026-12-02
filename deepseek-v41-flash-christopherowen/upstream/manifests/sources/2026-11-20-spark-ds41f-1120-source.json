@@ -205,9 +205,9 @@
     "base_revision": "1fd6a1fbd8dc4884057046d1ebd93d585c9e4bcf",
     "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-55/sparknet/series",
     "verification": "bin/spark3 build prepare checks out the pinned revision and checks this tree; image label local.spark3.sparknet.tree matches, and the image build checks the installed package version and builds the proxy",
-    "patch_head": "f56c7c451507e8ee53ce8521bf67460c47d1cb4d",
-    "expected_tree": "326f1bb5200a7f52baf18c14d88da2409a29e3d3",
-    "patchset_sha256": "213bc99292629a769d3806995868214d32fc4de9079f14e1a33290409e54fbb7",
-    "patch_count": 4
+    "patch_head": "1fdf8dc72bf92e21ca5813ad8f0b63c52af3ad9e",
+    "expected_tree": "e06f6a0675cb66638231d2c68948a2b315b69b07",
+    "patchset_sha256": "60bb194276394ef8049b627e78ac3b8d880e8503b9ab77a8dea1bfc5dcd7666f",
+    "patch_count": 3
   }
 }

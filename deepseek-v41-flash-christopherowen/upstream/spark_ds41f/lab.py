@@ -92,8 +92,6 @@ HOLDER_PREFIX = "spark-lab"
 # The image's source trees (vLLM, B12X) live under its candidate root: /opt/spark-ds41f/candidate
 # from the release after spark-ds41f-1022, /opt/spark3/candidate in the images before it.
 SOURCE_ROOTS = ("/opt/spark-ds41f/candidate", "/opt/spark3/candidate")
-# The GPU's DRM card by PCI path, as the serving container mounts it for the display carve-out.
-DRM_CARD = "/dev/dri/by-path/pci-000f:01:00.0-card"
 DEFAULT_MINUTES = 0  # no time cap: a window ends when its work is done or it is asked for
 HEARTBEAT_MAX_AGE = 900
 # The profile a window restores; main() sets it from --production-config or the open window's hold.
@@ -1517,11 +1515,9 @@ def agentx_target(config: str) -> dict:
     and the cores the serving container is pinned to (the client stays off them)."""
     cluster = spark.read_cluster(config)
     nodes = nodes_config()
-    ssh_user = nodes.get("ssh_user")
-    if cluster.get("host", {}).get("home") == "/home/swank" and ssh_user not in (None, "", "swank", "u"):
-        cluster["host"]["home"] = f"/home/{ssh_user}"
+    home = spark.node_home(cluster["host"].get("home"), nodes.get("ssh_user"))
     head = next(node for node in nodes["nodes"] if node["head"])
-    snapshot = spark.cluster_recipe.model_snapshot(cluster).format(home=cluster["host"]["home"])
+    snapshot = spark.cluster_recipe.model_snapshot(cluster).format(home=home)
     found = re.search(r"(.*)/models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", snapshot)
     if not found:
         raise SystemExit(f"{config}: the model snapshot {snapshot} is not a hub cache snapshot")
@@ -2173,7 +2169,7 @@ def run_kernel_bundles(step: dict) -> list[dict]:
     cluster, nodes, _ = production_configuration()
     repo = spark.repository_path(cluster)
     run = Path(step["out"]).name
-    home = cluster["host"]["home"]
+    home = spark.host_home(cluster)
 
     def rsync(node: dict, source: Path, destination: str) -> None:
         spark.run_ssh(nodes, node, "mkdir", "-p", str(Path(destination).parent))
@@ -2624,10 +2620,6 @@ def bundle_command(bundle: Path, candidate: dict, out: Path) -> list[str]:
     command = ["docker", "run", "--rm", "--gpus", "all", "--ipc=host", "--ulimit=core=0"]
     for key, value in sorted(candidate.get("env", {}).items()):
         command += ["-e", f"{key}={value}"]
-    if candidate.get("display_carveout"):
-        # Tests that allocate from the display carve-out get the serving container's DRM access.
-        command += [f"--mount=type=bind,source={DRM_CARD},target=/dev/dri/card0",
-                    "--device-cgroup-rule=c 226:* rw"]
     if candidate.get("io_uring"):
         # Tests of io_uring readers (disk Engram rows) get the serving container's
         # allowance: Docker's default seccomp profile refuses io_uring.

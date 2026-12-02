@@ -86,7 +86,7 @@ ls ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapsh
 
 ```bash
 cd upstream
-python3 bin/spark build prepare                  # fetches 8 pinned sources, applies 702+14+3+4 patches
+python3 bin/spark build prepare                  # fetches 8 pinned sources, applies 742+14+3+1 patches
 python3 bin/spark build check                    # verifies patch heads/trees
 free -g | sed -n 2p                             # need >= 64 GiB MemAvailable
 python3 bin/spark --cluster-config config/cluster.json build image --apply
@@ -96,7 +96,7 @@ python3 bin/spark --cluster-config config/cluster.json build distribute --apply
 Needs no `spark-ds41f`/`^dsv41-` container running and ≥64 GiB free memory. Distribution
 streams the image over the management link (~30 GB ≈ 6 min/node) and re-checks content
 identity per node. The result must carry five tree labels equal to
-`releases/spark-ds41f-1120/cluster.json`'s `expected_labels` (see `site/lane.env`
+`releases/spark-ds41f-1126/cluster.json`'s `expected_labels` (see `site/lane.env`
 `EXPECTED_LABELS`).
 
 ## 5. Serve

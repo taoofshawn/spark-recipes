@@ -18,7 +18,7 @@ NCCL build tree; the fourth (`…-christopherowen`) ships NCCL inside its own im
 | `glm-v53-flash-nvfp4-tp4-switchless` | stock `nvidia/GLM-5.3-Flash-NVFP4` @ `da920bb` (zero weight mod — the lane's premise) | 1M / 20 GiB/rank pin (~3.25M tokens) | `./bin/start.sh` → `upstream/start.sh serve` | vendored knapcio `770d115` |
 | `glm-v53-flash-fp8-tp4-switchless` | zai FP8 + the E36 conversion stack | 262K / 14 GiB pool (1,194,033 tokens) | `./bin/start.sh` → `upstream/scripts/tp4ctl up` | pinned jnardiello `ed365a6` (`080fe09` in the README; reconcile) |
 | `deepseek-v41-flash-tp4-switchless` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / free-memory-sized pool | `./bin/start.sh` → `site/start-cluster.sh serve` | vendored knapcio `540bf07` (v2.6.4) |
-| `deepseek-v41-flash-christopherowen` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / 10.5 GiB KV per rank (16 seqs) | `./bin/start.sh` → `upstream/bin/spark cluster start` | vendored `christopherowen/spark-ds41f` `spark-ds41f-1120` @ `d3d40d94` |
+| `deepseek-v41-flash-christopherowen` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / 10.5 GiB KV per rank (16 seqs) | `./bin/start.sh` → `upstream/bin/spark cluster start` | vendored `christopherowen/spark-ds41f` `spark-ds41f-1126` @ `890f8654` |
 
 The two GLM recipes serve `glm-5.3-flash`; both DeepSeek recipes serve
 `deepseek-v41-flash` (`…-tp4-switchless` is SGLang/knapcio, `…-christopherowen` is

@@ -14,9 +14,9 @@ model name**, so switching between them needs no proxy edit.
 
 | | |
 |---|---|
-| upstream pin | **`spark-ds41f-1120`** → commit `d3d40d94` (`VENDORED-AT.md`) |
-| vendored | in-repo under `upstream/` (closure-only tree; 1,468 files after the site layer) |
-| image | `spark-ds41f:1120`, built locally by `upstream/bin/spark build image` |
+| upstream pin | **`spark-ds41f-1126`** → commit `890f8654` (`VENDORED-AT.md`) |
+| vendored | in-repo under `upstream/` (closure-only tree; 1,488 files after the site layer) |
+| image | `spark-ds41f:1126`, built locally by `upstream/bin/spark build image` |
 | shape | `tp4-ring-4k` — 1M ctx / 16 seqs / 8,192 batched / KV 10.5 GiB, stock 4 KiB kernel |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
 | endpoint | `http://10.69.43.170:8000/v1`, model `deepseek-v41-flash` |
@@ -30,6 +30,48 @@ memory saver). This site runs the **externally reported** 4 KiB variant that
 saver): 16 seqs, 8,192 batched, 10.5 GiB KV. Consequence: **no release benchmark qualifies
 it**, so `cluster start` needs `--unqualified-shape` until our own run is promoted (that flag
 is baked into `bin/start.sh` via `site/lane.env`). See `research.md` D5.
+
+## How this recipe differs from upstream
+
+**12 files differ from the pin; 1,481 are byte-identical.** Six are added by this site (O1–O4
+and the S1 sparknet patch), six are upstream files edited in place, and two upstream defaults
+are deliberately not inherited.
+
+### Ours, outside the vendored tree
+
+| | what | why |
+|---|---|---|
+| `bin/{start,stop,guard}.sh` + `site/lane.env` | the recipe's control surface | upstream refuses only its *own* container names; this repo needs one lane at a time across **all four** lanes, and a stop that captures logs then **removes** containers |
+| `site/fabric/` | host fabric facts, committed netplan, preflight, NCCL identity check | the switchless ring's netplan/MTU/GID contract is site infrastructure, not a serving concern |
+
+### Ours, added inside the vendored tree
+
+| | file | why |
+|---|---|---|
+| O1 | `config/nodes-ring4.json` | our ring map, **2-PF subset per neighbour**. Cannot be `*.local.json` (upstream's secret scan fails tracked ones) and cannot be `config/nodes.json` (the 3-node default `cluster sync` rewrites). |
+| O2 | `spark_ds41f/config.py` (`-- .` on two git calls) | vendored under `spark-recipes`, so upstream's repo-wide dirty check and secret scan would see every *other* recipe. |
+| O3 | `spark_ds41f/cluster.py` (`profile_committed`) | git resolves `REV:path` from the repository **top level**; here the upstream tree is a subdirectory, so the probe was always false and the first `cluster sync` aborted. |
+| O4 | `config/site.json` (`git add -f`) | names the shape this site is cabled as. Git-ignored upstream; without it the site's shape never reaches the nodes. |
+| S1 | `experiments/…/candidate-55/sparknet/0004-…patch` + the sparknet `series` | the **WFET doorbell park** (`SPARKNET_ROCE_WFE=1`): measured −19.6 W four-node (−5.1 %) with no latency cost. Site addition, not upstream work. 1126's sparknet v0.6.0 is *zero-patches* upstream, so this patch is re-applied on top of it. |
+
+### Upstream files we rewrite (site values, not patches)
+
+| file | what |
+|---|---|
+| `config/cluster.json` | home, deployment (this repo, `main`, our path), master addr/port, sockets on `wlP9s9`, GID pin dropped, served name `deepseek-v41-flash`, **added `tp4-ring-4k`**, default shape, 4 KiB allocator, S1's env keys |
+| `upstreams.lock.json` **and** `manifests/sources/2026-11-26-…-source.json` | the sparknet re-pin: `patch_series`/`patch_head`/`expected_tree`/`patchset_sha256`/`patch_count` for S1 (both files, or `doctor` reports a fingerprint mismatch) |
+| `experiments/…/candidate-55/sparknet/series` | upstream's file lists 0001–0003; ours lists **only 0004**, because v0.6.0 upstreamed those three |
+
+### Deliberately NOT inherited from 1126
+
+| upstream change | why we keep the old value |
+|---|---|
+| `PYTORCH_CUDA_ALLOC_CONF` drops `expandable_segments:True` | 1126 dropped it because `tp4-ring` is a 64 KiB-page kernel where vLLM 0832's contiguous-pool path takes over. Our shape is 4 KiB pages, where 0832 **skips** by page size and its 4 KiB counterpart is still an **open PR** upstream (#1348). We keep `expandable_segments:True` on `tp4-ring-4k`. |
+| `glp` block (steered second model name) | this lane serves one name; the vector is a gated download and every node needs it. Removing the block is the documented "site does not serve the steered name" position, and 1126 degrades it to a warning rather than a refusal. |
+| fan-control / lldpd requirements | not installed on these four nodes; 1126 makes both warnings. |
+
+Anything not in these tables — the engine, the 742 vLLM patches, sparknet, TileLang, the
+kernel families, the scheduler, the guards, the CLI — is upstream's, unmodified.
 
 ## Cluster map
 

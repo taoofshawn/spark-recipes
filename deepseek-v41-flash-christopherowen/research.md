@@ -490,6 +490,115 @@ from every container, `/tmp/wfe-s1` staging removed on all four nodes, `/tmp/s1-
 
 ---
 
+## 2026-12-02 — re-vendor to `spark-ds41f-1126` (research + branch only; nothing built, nothing booted)
+
+**what:** moved the pin from `spark-ds41f-1120` (`d3d40d94`) to **`spark-ds41f-1126`**
+(`890f8654`, annotated tag `spark-ds41f-1126`) and re-applied the site layer. The vendored tree
+is rebuilt from the 1126 release lock (closure-only, 1,481 files), not patched in place. **No
+image was built, no container touched, the lane keeps serving `spark-ds41f:1120`.** Verdict:
+adopt 1126; the deferred items are listed under "not adopted".
+
+*Upstream delta, 1120 → 1126:* 137 commits / 79 PRs, five promoted-vs-candidate cycles (1122
+was promoted then reverted; candidates 63–74). Effective changes that reach this lane:
+
+| area | 1120 | 1126 |
+|---|---|---|
+| vLLM series | 702 patches (candidate-62), tree `8fc99ca7546c` | **742** patches (candidate-74), tree `f3783b0ec618` |
+| sparknet | v0.5.0 `1fd6a1f` + **3** local patches | **v0.6.0** `b01f350` + **0** local patches |
+| serve args | — | `--enable-per-request-metrics`, `--limit-mm-per-prompt {"image":67}`, `--renderer-num-workers 8` |
+| shared env | `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,…`, `SPARK_DS41F_DSPARK_DEAD_ROWS_TAU` | `expandable_segments` **dropped**; `DEAD_ROWS_TAU` moved into `tp4-ring`'s shape env |
+| host.home | `/home/swank` + ssh_user rewrite | **`$HOME`** (resolved per node; a controller elsewhere expands it from the map's `ssh_user`) |
+| site layer | none | **`config/site.json` is a first-class site file**, incl. `set{}` for deployment/sockets |
+| GLP | one gated vector | GLP-27 at alpha 2.0 + per-model sampling defaults; a *missing* file is a warning, not a refusal |
+| shapes | tp1…tp8-switched, tp3-triangle(-4k), tp2-direct | + **pp2-tp2-ring** (4 nodes, same cables), pp2-tp{2,3,4}-switched (unqualified) |
+
+The three sparknet patches we carried (0001 proxy pinning, 0002 multi-stage collectives, 0003
+PDL chaining) are all **in v0.6.0 upstream**, identically — so `series` now lists only our S1.
+`_roce_proxy.c` still reports wire **ABI 10**, so the wire contract is unchanged.
+
+**Candidates evaluated (not adopted):**
+
+- **`PYTORCH_CUDA_ALLOC_CONF` without `expandable_segments`** (what 1126 ships). Rejected for
+  *our shape only*: 1126 removed it because `tp4-ring` is a 64 KiB-page kernel where vLLM 0832
+  preallocates one contiguous pool and skips when the allocator is expandable. Our `tp4-ring-4k`
+  is **4096-byte pages**, and 0832's test `test_preallocate_skips_on_4k_kernel` returns 0 there
+  by page size; the 4 KiB counterpart is **PR #1348, still open** (unmerged as of 2026-12-02).
+  Dropping `expandable_segments` on a 4 KiB shape would remove the allocator without the
+  replacement. `tp4-ring-4k` keeps it; `tp4-ring` inherits 1126's value.
+- **`pp2-tp2-ring`** (24 GiB KV/rank, 32 seats, bit-identical temps to tp2-direct). Not adopted:
+  same 1M context as our shape but its decode is slower than `tp4-ring` upstream reports, it
+  needs the full 4-cable ring with PP pairs on opposite sides, and it would need its own
+  qualification here. Interesting for anyone short of KV, not for this lane.
+- **GLP steering block.** Not adopted (unchanged position: one served name). 1126 makes a
+  missing vector a warning, so inheriting the block would silently add a second name on nodes
+  without the file; we remove the block, which is the documented "site does not serve the
+  steered name" form.
+- **fan control / lldpd.** Not installed here; 1126 turns both into warnings, so nothing to do.
+  `host.fan_control=false` stays.
+- **post-1126 `main`** (`18fd762c`): site settings without a commit, first-start progress, model
+  and kernel snapshot checks, LLDP cabling check, fan-control 0.1.5, one GLP warning line. All
+  host tooling, **same image and serve args** — nothing to rebuild, and nothing that changes the
+  pin. Re-check at the next tag.
+- **`spark-ds41f-1122`**: promoted, then reverted upstream (`75fb3e72`). Ignored.
+
+**What the branch actually changed:** the six upstream files that differ from the pin
+(`config/cluster.json`, `upstreams.lock.json`, `manifests/sources/2026-11-26-…-source.json`,
+`spark_ds41f/{config,cluster}.py`, `experiments/…/sparknet/series`) and six added files
+(`config/nodes-ring4.json`, `config/site.json`, the S1 patch, `VENDORED-AT.md`, plus
+`bin/*`/`site/*` which are recipe-owned). Everything else is byte-identical to `890f8654`.
+
+**Situations worth recording**
+
+- The S1 patch needed **no rebase**: it applies byte-exact to sparknet v0.6.0's tree, because
+  the idle branch it replaces is untouched by the three upstreamed commits. It is still the
+  *same file bytes* as 1120's.
+- S1's `patch_head`/`expected_tree`/`patchset_sha256` had to be recomputed for the new base
+  (`fbcea6997275` / `402482c637fd` / `0bca46cc64…`, `patch_count 1`) and written into **both**
+  `upstreams.lock.json` and the 1126 source manifest. A mismatch between those two is what
+  `doctor` reports as *"sparknet: patch-set fingerprint differs from source manifest"* — the
+  one failure that looks like a vendor error but is a two-file edit.
+- `config/cluster.json` must **not** set `upstreams_config` to the 1126 release lock: the
+  release lock is the qualified-identity record and has no site re-pin. Leaving the key out
+  (as at 1120) makes the root lock authoritative.
+- `SPARK_DS41F_DSPARK_DEAD_ROWS_TAU` now lives in `tp4-ring`'s shape env; repeating it in the
+  shared env makes `doctor` fail with *"repeats shared environment"*. `tp4-ring-4k` inherits it.
+
+**gotcha that nearly shipped a broken image — identifiers must be derived on a Linux node.**
+`git am` normalizes line endings by default, so deriving `patch_head`/`expected_tree` on the
+Windows workstation gave `6d4c28be4f12` / `d9c78fee99ec` — plausible, self-consistent, and
+**wrong**. Upstream's own toolchain (fixed committer identity, `git am` on Linux) produced
+`fbcea6997275` / `402482c637fd`, and `bin/spark build prepare --lock` refused the tree until
+both the lock and the manifest carried the Linux-derived values. VENDORED-AT already says "do
+not hand-write those two"; the sharper rule is **derive them only with upstream's own
+`build prepare --lock` on a node**, then copy the result back.
+
+**verified (static only):** on `spark-0f0b`, against a throwaway git repo holding just this
+tree — `bin/spark doctor` → `configuration OK`; the `cluster start` plan (no `--apply`)
+resolves 4 nodes / TP4 / 1,048,576 ctx / KV 10.5 GiB / image `spark-ds41f:1126`; `render`
+gives `NCCL_IB_HCA==rocep1s0f0,rocep1s0f1`, `NCCL_SOCKET_IFNAME=wlP9s9`, subnet-aware GIDs and
+no `NCCL_IB_GID_INDEX`; `profile_committed("HEAD", …)` true for `config/cluster.json` and
+`config/site.json` (O3 works); resolved shape `tp4-ring-4k`, 16 seqs, KV 11274289152,
+`expandable_segments:True`, `--enable-per-request-metrics` present, `--renderer-num-workers 8`
+present, `benchmark_reference` absent (so `--unqualified-shape` is still required).
+`doctor --live` reports exactly the expected pre-deploy deltas — the 1120 lane is still
+running (`image 1120`, vllm tree `8fc99ca7`, sparknet tree `326f1bb5200a`) — and nothing else.
+The S1 patch was independently `git am`-ed onto a clean v0.6.0 checkout and produced
+`402482c637fd…`, matching the recorded `expected_tree` **only after re-deriving on Linux** (the Windows run produced the wrong `d9c78fee99ec…`).
+
+**not done:** image build, distribute, boot, gates, bench. Next step is `bring-up-spark-recipe`
+on this branch once the diff is reviewed: `build prepare --lock` must re-derive the sparknet
+identifiers on the node (if it prints different ones, the tree here is wrong, stop), then
+build/distribute, then `./bin/start.sh`, then the G1–G9 gates. Expect the 1126 changes to show
+as: warm ready ~78 s instead of ~113 s, TTFT p99 under Poisson much lower, `--renderer-num-workers`
+in the container cmdline, and `SPARKNET_ROCE_WFE=1` still engaging (S1-a's `roce_stat(7)` = 1
+on all four ranks).
+
+**files:** `upstream/**` (re-vendor), `upstream/VENDORED-AT.md`, `site/lane.env`,
+`site/FROM-ZERO.md`, `README.md` (new section: "How this recipe differs from upstream"), this
+entry. Branch `dsv41f-1126-update`.
+
+---
+
 ## Template for the next entry
 
 ```markdown

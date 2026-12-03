@@ -82,7 +82,7 @@ are deliberately not inherited.
 
 | file | what |
 |---|---|
-| `config/cluster.json` | home, deployment (this repo, `main`, our path), master addr/port, sockets on `wlP9s9`, GID pin dropped, served name `deepseek-v41-flash`, **added `tp4-ring-4k`**, default shape, 4 KiB allocator, S1's env keys |
+| `config/cluster.json` | home, deployment (this repo, `main`, our path), master addr/port, sockets on `wlP9s9`, GID pin dropped, served name `deepseek-v41-flash`, **added `tp4-ring-4k`**, default shape, S1's env keys. The 4 KiB allocator sits on `tp4-ring-4k` only: it `extends` `tp4-ring`, so a value on the base would change the qualified 64 KiB shape |
 | `upstreams.lock.json` **and** `manifests/sources/2026-11-26-…-source.json` | the sparknet re-pin: `patch_series`/`patch_head`/`expected_tree`/`patchset_sha256`/`patch_count` for S1 (both files, or `doctor` reports a fingerprint mismatch) |
 | `experiments/…/candidate-55/sparknet/series` | upstream's file lists 0001–0003; ours lists **only 0004**, because v0.6.0 upstreamed those three |
 

@@ -265,8 +265,7 @@
         "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS": "0",
         "VLLM_DISABLE_PYNCCL": "0",
         "VLLM_DS41_L2_PREFETCH_WO_BANDS": "17-32=10",
-        "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.2",
-        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True,garbage_collection_threshold:0.6"
+        "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.2"
       },
       "benchmark_reference": "manifests/suites/2026-11-26-spark-ds41f-1126-tp4"
     },

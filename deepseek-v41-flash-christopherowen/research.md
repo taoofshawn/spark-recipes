@@ -524,7 +524,9 @@ PDL chaining) are all **in v0.6.0 upstream**, identically — so `series` now li
   is **4096-byte pages**, and 0832's test `test_preallocate_skips_on_4k_kernel` returns 0 there
   by page size; the 4 KiB counterpart is **PR #1348, still open** (unmerged as of 2026-12-02).
   Dropping `expandable_segments` on a 4 KiB shape would remove the allocator without the
-  replacement. `tp4-ring-4k` keeps it; `tp4-ring` inherits 1126's value.
+  replacement. `tp4-ring-4k` keeps it; `tp4-ring` stays exactly as 1126 ships it (unset) —
+  the key lives on the **child shape**, because `tp4-ring-4k` extends `tp4-ring` and a value
+  set on the base would leak into the qualified 64 KiB shape.
 - **`pp2-tp2-ring`** (24 GiB KV/rank, 32 seats, bit-identical temps to tp2-direct). Not adopted:
   same 1M context as our shape but its decode is slower than `tp4-ring` upstream reports, it
   needs the full 4-cable ring with PP pairs on opposite sides, and it would need its own
@@ -562,6 +564,11 @@ PDL chaining) are all **in v0.6.0 upstream**, identically — so `series` now li
   (as at 1120) makes the root lock authoritative.
 - `SPARK_DS41F_DSPARK_DEAD_ROWS_TAU` now lives in `tp4-ring`'s shape env; repeating it in the
   shared env makes `doctor` fail with *"repeats shared environment"*. `tp4-ring-4k` inherits it.
+- **Inheritance direction matters for anything we re-add.** `tp4-ring-4k` `extends` `tp4-ring`,
+  so a site value written on the base applies to the 64 KiB qualified shape too — which is how
+  the allocator setting first landed in the wrong place (caught by resolving both shapes).
+  Site-only values belong on `tp4-ring-4k`; nothing site-specific goes on `tp4-ring` except
+  what this site genuinely shares (node map, sockets).
 
 **gotcha that nearly shipped a broken image — identifiers must be derived on a Linux node.**
 `git am` normalizes line endings by default, so deriving `patch_head`/`expected_tree` on the

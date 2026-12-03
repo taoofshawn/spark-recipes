@@ -108,7 +108,7 @@ mkdir -p upstream/cache     # the tooling mounts {checkout}/cache rw and refuses
 ./bin/start.sh
 ```
 
-`cluster start` defragments memory, arms a startup memguard, launches **rank 3 → 2 → 1 → 0**,
+`cluster start` defragments memory, arms a startup memguard, launches **workers 1–3 in parallel then rank 0**,
 waits for `/v1/models`, then swaps to the steady memguard. Expect 4–10 min cold — measured on the
 first bring-up: **1534 s** for the first-ever run on these nodes (full JIT/autotuning), ~150 s for
 warm restarts afterwards (the caches are host bind-mounts under `upstream/cache`, so the `mkdir`

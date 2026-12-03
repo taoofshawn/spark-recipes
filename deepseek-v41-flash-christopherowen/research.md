@@ -276,7 +276,8 @@ the SoC. Thermals and core shares are the admissible physical signals here.
   `.so` under its own hash is never looked up; `bin/start.sh` always passes `--replace`, which recreates
   the container from the image and erases the `docker cp`; and the env switch itself needs a recreation.
   The patch therefore has to be applied inside a container that survives — `docker restart` preserves both
-  the writable layer and the env — which is what this session did, in worker-first order 3,2,1,0 with all
+  the writable layer and the env — which is what this session did, in worker-first order (workers 1–3, then
+  rank 0; the earlier "3,2,1,0" phrasing was wrong — upstream launches ascending, in parallel) with all
   four restarted simultaneously so the ranks re-form together.
 - `cluster sync --apply` detaches every node's checkout at the deployment commit, and `bin/start.sh`
   refuses a detached head (exit 4). Reattach to `adopt-ds41f-inrepo` before starting.
@@ -603,6 +604,72 @@ on all four ranks).
 **files:** `upstream/**` (re-vendor), `upstream/VENDORED-AT.md`, `site/lane.env`,
 `site/FROM-ZERO.md`, `README.md` (new section: "How this recipe differs from upstream"), this
 entry. Branch `dsv41f-1126-update`.
+
+---
+
+## 2026-12-02 — divergence audit vs the 1126 pin, with keep/revert recommendations
+
+**what:** exhaustive `diff -r` of the vendored tree against the pin (`890f8654`) plus a
+leaf-level `cluster.json` diff, producing the README's "complete divergence table". Result:
+**6 files edited, 4 added, 1,476 byte-identical, 0 unexplained.** Also audited the host-level
+thermal/scheduling work, which is **not in this repo**.
+
+**Headline numbers.** 21 differing `cluster.json` leaves; 1 differing `serve_args` element
+(`--served-model-name`); 4 added files. Every leaf is classified. The only divergences with a
+real argument behind them are S1 (the WFET park), the 4 KiB shape, the socket interfaces, the
+served name, and the vendoring layout.
+
+**Two claims in this repo were wrong and are corrected (README §"Three corrections"):**
+
+1. **Start order.** We documented "ranks 3 → 2 → 1 → 0". Upstream's `deployment_order()`
+   (`cluster.py:43`) is `sorted(workers, key=rank) + heads`, and `command_cluster_start`
+   launches `order[:-1]` in a thread pool then `order[-1:]` alone — i.e. **workers 1, 2, 3 in
+   parallel, then rank 0**. We never overrode it. Corrected in README, `site/FROM-ZERO.md`
+   and the 2026-11-22 entry's phrasing.
+2. **`iommu.passthrough`.** A draft of the table called the cmdline's two entries a conflict.
+   They are not: the kernel honours the last occurrence, `grub-mkconfig` sources
+   `zz-tp4-perf.cfg` after the vendor `iommu.cfg`, and the CX7 PFs report `identity` in
+   `iommu_group/type` on the live host. **The setting is provably active; the throughput
+   benefit is still unmeasured.** One boot-time A/B (`=0` vs `=1`, bench each) closes it.
+
+**Host thermal/scheduling work (H1–H3) — outside this repo, and that is the risk:**
+
+| unit | state | evidence | verdict |
+|---|---|---|---|
+| `cpu-clocks.service` | `enabled`, `active` since 2026-11-27; P-cores `cpu5-9,15-19` → `auto_select=0`, governor `performance`, ceiling 3.0 GHz (from 3.9), E-cores untouched | **best-evidenced change we have**: 3.0 GHz cap at TP2 gave TEB 91/88 vs 91/90 (parity), energy **38.5/53.2 vs 41.9/60.6 Wh**, peak temp **67.5/65.1 & 71.9/63.7 °C vs 84.2/78.5 & 89.7/78.0** | **keep**, and move the unit source in-repo |
+| `nvidia-gpu-clocks.service` | `enabled`, `active`; `-pm 1`, `-lgc 250,2000` (stock max 3003 MHz) | only that it is applied — **no A/B** of 2000 vs stock | keep, mark unproven; A/B it |
+| GRUB `zz-tp4-perf.cfg` | installed, wins the ordering, PFs read `identity` | applied and verified live; **benefit unmeasured** | keep, measure |
+
+**Boot survival is the standing risk:** both units were applied live on 2026-11-27; uptime is
+4 weeks 1 day, so **neither has been exercised across a reboot**, and neither lives in this
+repo. A reimage loses both silently. `cpu-clocks` is also the only one of the three with a
+measured win, so losing it is the expensive case.
+
+**Recommendations made (owner constraints: this becomes the only lane; keep the thermal work):**
+
+- **Keep everything currently load-bearing**: S1, C2/C3 (its re-pin), O1–O4, sockets on
+  `wlP9s9`, GID pin dropped, `fan_control=false`, the site's `tp4-ring-4k`.
+- **Revert one**: `host.home` → `$HOME` (1126's `node_home()` resolves per node; strictly
+  better than a hardcoded `/home/sdrew`).
+- **Switch, don't revert**: commit less by moving `master_addr` / `host.home` / `deployment.*`
+  / socket names into `config/site.json`'s `set{}`, which 1126 added for exactly this. Shrinks
+  the `cluster.json` delta and removes the O4 `git add -f` ritual's reason.
+- **Archive with the lanes**: `model-name-proxy`. One lane means nothing to switch, and its
+  stale-`BACKEND_MODEL` failure mode 404s every chat completion. With it gone, the served name
+  can revert to upstream's `deepseek-v4.1-flash`.
+- **Re-examine, do not do blind**: vendoring itself (O2/O3 and most of C1 exist only because
+  four lanes share one repo), and the 4 KiB shape — the 7.x kernel pin now has two independent
+  reasons (ring NCCL **and** −7.2 GiB boot RAM, thread 383222), so 4 KiB is firmer than
+  before, not weaker.
+- **Thermal work: keep and adopt.** Move `cpu-clocks.service`, `nvidia-gpu-clocks.service`
+  and the GRUB drop-in into `site/fabric/scripts/node/host/` so they are version-controlled,
+  verified by preflight, and survive a reimage.
+
+**not done:** no A/B of `nvidia-gpu-clocks` or of `iommu.passthrough`; no reboot to prove
+either unit survives. Both need the lane down and are owner-window work.
+
+**files:** `README.md` (§"How this recipe differs from upstream" — full tables, archiving
+plan, three corrections), `site/FROM-ZERO.md` (start order), this entry.
 
 ---
 

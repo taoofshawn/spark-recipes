@@ -31,6 +31,30 @@ saver): 16 seqs, 8,192 batched, 10.5 GiB KV. Consequence: **no release benchmark
 it**, so `cluster start` needs `--unqualified-shape` until our own run is promoted (that flag
 is baked into `bin/start.sh` via `site/lane.env`). See `research.md` D5.
 
+**Why 4 KiB and not the 64 KiB kernel — and it is not for sibling compatibility.** Each recipe
+in this repo says which kernel and page size *it* requires; nothing is shared. Two independent
+reasons keep us on 4 KiB:
+
+1. **The host baseline is a repo-wide, measured pin.** `6.17.0-1032-nvidia` was chosen because
+   the 7.x line breaks switchless-ring NCCL/RoCE (`ibv_reg_mr_iova2` ENOMEM → OOM deadlock,
+   forum 383023 / 381911). The kernel packages are `apt-mark hold`-ed on all four nodes, and
+   the host is shared by every lane. Upstream's *qualified* `tp4-ring` wants
+   `7.0.0-1019-nvidia-64k` **plus** the out-of-tree `dgx-spark-memory-saver` DKMS module — i.e.
+   a different kernel line than this cluster runs.
+2. **Our 4 KiB shape is upstream's own documented fallback**, not an invention. `docs/setup.md`
+   calls it "the shortest path to a running service: it needs no kernel change and no
+   out-of-tree module", and records an external site on **exactly our kernel** (`6.17.0-1032`,
+   Secure Boot, no saver) holding 18–21 GiB free per node through a 993K prefill. Upstream also
+   ships `tp3-triangle-4k` as a first-class 4 KiB shape. The cost is stated: 64 KiB + saver
+   recovers ~1.8 GiB per node, which is what pays for 32 seats / 16.5 GiB KV.
+
+A 64 KiB kernel *is* available for our line (`linux-image-6.17.0-1032-nvidia-64k` =
+`6.17.0-1032.32` in `noble-updates`), so this is a choice, not a constraint — but the memory
+saver is pinned to the `7.0.0-1019-nvidia-64k` candidate, so adopting the qualified shape means
+**both** a kernel-line change and an out-of-tree DKMS module on a host that is currently
+serving. That is a separate, reboot-heavy piece of work with a measured claim attached, not a
+side effect of a re-vendor.
+
 ## How this recipe differs from upstream
 
 **12 files differ from the pin; 1,481 are byte-identical.** Six are added by this site (O1–O4

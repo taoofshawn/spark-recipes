@@ -156,6 +156,6 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
 - **No cross-lane coordination** — `./bin/start.sh` refuses while anything else serves
   (`bin/guard.sh`, fail-closed), and `./bin/stop.sh` captures logs then removes this lane's
   containers.
-- **No performance baselines** — they live in `research.md` with dates and caveats.
+- **No performance baselines** — they live in the `dev` branch's `research.md` with dates and caveats.
 - **No host-baseline migration** (64 KiB kernel, memory saver, modeset, NVMe tuning): shared
   with the other three lanes, out of scope for this recipe.

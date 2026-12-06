@@ -39,6 +39,9 @@ GUARD_NODES=(${NODES:-})
 # Short labels only — never a sibling DIRECTORY name, so this file stays valid when a
 # sibling recipe is deleted (A1). "knowing the container name" is not "depending on that
 # recipe": nothing here reads another recipe's files.
+# The glm53-* and dsv41-* entries are ARCHIVED lanes (2026-12, see .archived/2026-12-archive/
+# on dev). Keep them: their job is detecting a stale container left behind by a retired lane.
+# Deleting them would let a forgotten container half-launch this lane.
 GUARD_KNOWN=(
   "glm53_fp8_dflash_tp4|fp8-lane|"
   "glm53-nvfp4-r*|nvfp4-lane|"

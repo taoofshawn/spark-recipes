@@ -29,7 +29,7 @@ memory saver). This site runs the **externally reported** 4 KiB variant that
 `docs/setup.md` records for our exact host (`6.17.0-1032-nvidia`, Secure Boot on, no memory
 saver): 16 seqs, 8,192 batched, 10.5 GiB KV. Consequence: **no release benchmark qualifies
 it**, so `cluster start` needs `--unqualified-shape` until our own run is promoted (that flag
-is baked into `bin/start.sh` via `site/lane.env`). See `research.md` D5.
+is baked into `bin/start.sh` via `site/lane.env`). See the `dev` branch's `research.md` D5.
 
 **Why 4 KiB and not the 64 KiB kernel — and it is not for sibling compatibility.** Each recipe
 in this repo says which kernel and page size *it* requires; nothing is shared. Two independent
@@ -123,13 +123,13 @@ byte-identical.** "Revert" means "adopt upstream's value", not "delete the recip
 ### Host-level changes that are NOT in this repo
 
 Both are owned by a separate `ansible-sparks` repo, **not tracked here**, and a reimaged node
-loses them. They are the "thermal/scheduling" work referred to in research.md.
+loses them. They are the "thermal/scheduling" work referred to in the `dev` branch's `research.md`.
 
 | # | change | what it does | measured | recommendation |
 |---|---|---|---|---|
 | H1 | `cpu-clocks.service` | Cortex-X925 P-cores (`cpu5-9,15-19`) → `auto_select=0`, governor `performance`, ceiling **3.0 GHz** (from 3.9), E-cores untouched. `ExecStop` restores 3.9 GHz. | **Strong.** With a 3.0 GHz cap: TEB 91/88 vs 91/90 (parity), **energy 38.5/53.2 vs 41.9/60.6 Wh**, **peak temp 67.5/65.1 & 71.9/63.7 °C vs 84.2/78.5 & 89.7/78.0**. Wall time equal or better at TP2. | **KEEP — and move the unit source into this repo.** It is the single best-evidenced thermal change we have (−16.7 °C peak, −11 % energy, no throughput cost). But its source of truth is outside version control; make `site/fabric/scripts/node/host/` own it so a reimage does not silently lose it. |
 | H2 | `nvidia-gpu-clocks.service` | `nvidia-smi -pm 1` + `-lgc 250,2000`; GPU core clock locked at 2.0 GHz max | only that the cap is applied; no A/B of 2000 vs stock 3003 MHz in our records | **KEEP for now, but mark unproven.** It costs up to a third of GPU boost headroom with no measurement behind it. Either A/B it or drop to a narrower range. `ExecStop` already restores via `-rgc`. |
-| H3 | `iommu.passthrough=1` (GRUB drop-in `zz-tp4-perf.cfg`, lexical `zz-` so it wins the last-occurrence rule) | SMMU **identity** mode for the ConnectX-7 DMA path | **verified applied**: the cmdline carries both `=0` (vendor) and `=1` (ours) and the kernel honours the last, so the CX7 PFs report `identity` in `iommu_group/type`. Throughput benefit remains an **unmeasured hypothesis** (no receipt in any lane's research.md). | **KEEP, but measure it.** It is provably active and it is the only reason the CX7 path skips SMMU translation; what is unproven is whether that is worth anything. One A/B (boot `=0`, bench, boot `=1`, bench) closes it. Keep `tp4-iommu.sh --status` in preflight so a reimage cannot silently drop it. |
+| H3 | `iommu.passthrough=1` (GRUB drop-in `zz-tp4-perf.cfg`, lexical `zz-` so it wins the last-occurrence rule) | SMMU **identity** mode for the ConnectX-7 DMA path | **verified applied**: the cmdline carries both `=0` (vendor) and `=1` (ours) and the kernel honours the last, so the CX7 PFs report `identity` in `iommu_group/type`. Throughput benefit remains an **unmeasured hypothesis** (no receipt in the `dev` branch's `research.md`). | **KEEP, but measure it.** It is provably active and it is the only reason the CX7 path skips SMMU translation; what is unproven is whether that is worth anything. One A/B (boot `=0`, bench, boot `=1`, bench) closes it. Keep `tp4-iommu.sh --status` in preflight so a reimage cannot silently drop it. |
 
 **Boot-survival status:** `cpu-clocks` and `nvidia-gpu-clocks` are both `enabled` and were
 applied live on 2026-11-27; uptime is **4 weeks 1 day**, so **neither has survived a reboot
@@ -137,7 +137,7 @@ in practice** and neither is in version control. That is the top standing risk i
 
 ### Three corrections to earlier claims in this repo
 
-- **Start order is not ours.** `research.md` and this README said "ranks 3→2→1→0". Upstream's
+- **Start order is not ours.** The `dev` branch's `research.md` and this README said "ranks 3→2→1→0". Upstream's
   `deployment_order()` returns workers sorted **ascending by rank** (1, 2, 3) then the head, and
   launches the last one alone — i.e. parallel workers then rank 0. We do not override it. The
   docs were wrong, not the code.
@@ -221,7 +221,7 @@ site/fabric/preflight.sh       # host fabric contract (read-only; safe while ser
 
 Then, after `/v1/models` is 200: identity (`deepseek-v41-flash`, ctx 1,048,576), a chat
 round-trip, a forced tool call with thinking on, an emoji/CJK corruption probe, 0 `NCCL WARN`
-in all four logs, and one ~993K-token prefill. `research.md` holds the measured receipts.
+in all four logs, and one ~993K-token prefill. The `dev` branch's `research.md` holds the measured receipts.
 
 ## Things that bite
 
@@ -240,7 +240,8 @@ in all four logs, and one ~993K-token prefill. `research.md` holds the measured 
 
 | file | contents |
 |---|---|
-| `research.md` | provenance, dated changelog, decisions, gate receipts, watchlist |
 | `site/FROM-ZERO.md` | four wiped nodes → served lane, from this recipe alone |
 | `upstream/VENDORED-AT.md` | the pin, the four site patches, and how to re-apply them |
 | `upstream/docs/` | upstream's own docs (`setup.md`, `switchless-topology.md`, `memory-profiles.md`, …) |
+
+Provenance, dated changelogs, gate receipts and decision records live on the `dev` branch.

@@ -10,6 +10,11 @@ description: >-
   update recipe sources (update-recipe), and does NOT merge PRs.
 ---
 
+> **Repo note (2026-12):** this repository now runs **one** lane
+> (`deepseek-v41-flash-christopherowen`) — `main` is prod and `dev` is the working branch.
+> The multi-lane tables and examples below are historical: the other three 4x lanes are
+> archived under `.archived/2026-12-archive/` on `dev`, and prod carries one lane only.
+
 # Bench a Recipe Update (before/after regression benchmark)
 
 Produce a measured answer to one question: **did the candidate change make the lane

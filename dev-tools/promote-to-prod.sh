@@ -36,9 +36,13 @@ cd "$(git rev-parse --show-toplevel)"
 RECIPE=deepseek-v41-flash-christopherowen
 BOOTSTRAP_BASE=8ddf90a            # origin/main before the dev/prod split (2026-12-06)
 
-# --- whitelist (handoff §3) --------------------------------------------------------------
-# Exact files, then whole directories.
+# --- whitelist (handoff §3 + the root .gitignore) -----------------------------------------
+# Exact files, then whole directories. The root .gitignore is the one owner-approved
+# addition to §3 (2026-12-06): prod is what the nodes pull into, and without it every node
+# worktree shows untracked logs/, __pycache__/ and leftover retired-lane debris after the
+# first pull. It is shipped verbatim from dev so later promotions do not churn it.
 KEEP_EXACT=(
+  ".gitignore"
   "AGENTS.md"
   "README.md"
   "$RECIPE/.gitattributes"

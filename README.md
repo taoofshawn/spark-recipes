@@ -1,21 +1,39 @@
+# recipes for serving large models on a 4-node dgx spark switchless ring
 
-# collection of recipes and scripts for starting models on a 4-node dgx spark switchless ring
+One **active lane**, self-contained: its own fabric facts, netplan + committed netplan, host
+bootstrap, `/etc` set, kernel/driver pins, preflight, from-zero runbook and
+`bin/start.sh`/`bin/stop.sh`.
 
-- active lanes, each **self-contained** (its own fabric facts, netplan, NCCL build, host
-  bootstrap, preflight, from-zero runbook and `bin/start.sh`/`bin/stop.sh`):
-  - `glm-v53-flash-fp8-tp4-switchless` (FP8)
-  - `glm-v53-flash-nvfp4-tp4-switchless` (NVFP4)
-  - `deepseek-v41-flash-tp4-switchless` (DeepSeek-V4.1-Flash, SGLang/knapcio)
-  - `deepseek-v41-flash-christopherowen` (DeepSeek-V4.1-Flash, vLLM `spark-ds41f`, vendored)
-- **any recipe directory may be deleted at any time** — the others keep working. Nothing
-  under a recipe reads a sibling recipe's files.
-- starting/stopping is per recipe: `cd <recipe> && ./bin/start.sh` (refuses while anything
-  else serves) and `./bin/stop.sh` (captures logs, then removes its containers).
-- everything else is archived under `.archived/` (2-node era); in-progress work on branches
+- `deepseek-v41-flash-christopherowen` — DeepSeek-V4.1-Flash-1017 (stock weights, zero weight
+  modification) on vLLM `spark-ds41f`, TP4 across all four nodes, `tp4-ring-4k`, 1M context.
+  Start/stop: `cd deepseek-v41-flash-christopherowen && ./bin/start.sh` (refuses while
+  anything else serves — one lane at a time) and `./bin/stop.sh` (captures logs, then removes
+  the lane's containers).
+
+The three other 4x lanes (GLM-5.3-Flash FP8, GLM-5.3-Flash NVFP4, DeepSeek-V4.1-Flash
+SGLang) are **archived** under `.archived/2026-12-archive/`, and the 2-node era under
+`.archived/`. Their research, receipts and provenance stay on the `dev` branch; prod carries
+none of it.
+
+## branches
+
+- `main` is **prod**: exactly what the four nodes pull and serve — the lane, its vendored
+  `upstream/`, its ops docs and `model-name-proxy/`. It is produced only by a filtered
+  promotion of `dev` (`dev-tools/promote-to-prod.sh`, dry-run first), never a merge and never
+  a force-push; each prod commit names the `dev` commit it was cut from.
+- `dev` is the working branch and the only place research, dated changelogs, gate receipts,
+  handoffs, archived lanes and skills live. Everything lands here first, via a topic branch
+  the owner merges.
+- `deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
+  (`site/lane.env`) are `main`. Do not change them: `cluster sync` requires the deployed
+  commit to be published on `origin/main`.
 
 # links:
-- [model-name proxy](model-name-proxy/README.md): one stable client-facing name across every
-  recipe (a deliberate repo-root exception — it exists while there is more than one recipe)
+- [model-name proxy](model-name-proxy/README.md): one stable client-facing name (`spark-llm`)
+  across engine changes — a deliberate repo-root exception.
+- lane ops doc: [deepseek-v41-flash-christopherowen/README.md](deepseek-v41-flash-christopherowen/README.md)
+  (start/stop, invariants, gates) and [site/FROM-ZERO.md](deepseek-v41-flash-christopherowen/site/FROM-ZERO.md)
+  (rebuild the lane from wiped nodes).
 - [discussion forum](https://forums.developer.nvidia.com/c/accelerated-computing/dgx-spark-gb10/719): the source for most/all of this information
 - [dgx spark hardware](https://marketplace.nvidia.com/en-us/developer/dgx-spark/)
 - [connectx-7 cable](https://docs.nvidia.com/sync/latest/cluster-assistant.html#check-network-performance) : model `NJAAKK-N911`- interconnect 2 sparks

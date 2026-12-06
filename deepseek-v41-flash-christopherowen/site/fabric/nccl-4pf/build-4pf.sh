@@ -14,7 +14,7 @@
 #   JOBS   make parallelism (default 20)
 #   DOCKER use 'sudo -n docker' if the node user is outside the docker group
 #
-# Pinned inputs (see research.md "NCCL four-device verdict" entry):
+# Pinned inputs (see the `dev` branch's research.md, "NCCL four-device verdict" entry):
 #   NCCL v2.30.7-1 @ 73cf112295c33aee2b895f329f592f2a9b4b0f97 (base tree 3e7de6f9…)
 #   patch order: skip-tree-pat → advertise-all-listener-gids → hardened-switchless
 #                → dual-pf.site (the ONLY site-modified patch: tp4ValidateListener

@@ -29,7 +29,7 @@ memory saver). This site runs the **externally reported** 4 KiB variant that
 `docs/setup.md` records for our exact host (`6.17.0-1032-nvidia`, Secure Boot on, no memory
 saver): 16 seqs, 8,192 batched, 10.5 GiB KV. Consequence: **no release benchmark qualifies
 it**, so `cluster start` needs `--unqualified-shape` until our own run is promoted (that flag
-is baked into `bin/start.sh` via `site/lane.env`). See `research.md` D5.
+is baked into `bin/start.sh` via `site/lane.env`). See the `dev` branch's `research.md` D5.
 
 ## Cluster map
 
@@ -73,7 +73,7 @@ site/fabric/preflight.sh       # host fabric contract (read-only; safe while ser
 
 Then, after `/v1/models` is 200: identity (`deepseek-v41-flash`, ctx 1,048,576), a chat
 round-trip, a forced tool call with thinking on, an emoji/CJK corruption probe, 0 `NCCL WARN`
-in all four logs, and one ~993K-token prefill. `research.md` holds the measured receipts.
+in all four logs, and one ~993K-token prefill. The `dev` branch's `research.md` holds the measured receipts.
 
 ## Things that bite
 
@@ -92,7 +92,8 @@ in all four logs, and one ~993K-token prefill. `research.md` holds the measured 
 
 | file | contents |
 |---|---|
-| `research.md` | provenance, dated changelog, decisions, gate receipts, watchlist |
 | `site/FROM-ZERO.md` | four wiped nodes → served lane, from this recipe alone |
 | `upstream/VENDORED-AT.md` | the pin, the four site patches, and how to re-apply them |
 | `upstream/docs/` | upstream's own docs (`setup.md`, `switchless-topology.md`, `memory-profiles.md`, …) |
+
+Provenance, dated changelogs, gate receipts and decision records live on the `dev` branch.

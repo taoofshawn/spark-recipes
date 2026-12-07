@@ -8,23 +8,75 @@ This file describes the live lane only. History, dated changelogs and receipts l
 
 ## Branches: `dev` (work) → `main` (prod)
 
-- **`main` is prod**: exactly what the four nodes pull and serve — the lane, its vendored
-  `upstream/`, its ops docs, and `model-name-proxy/`. Prod carries **no** `research.md`, no
-  `site/bench/`, no `.agents/`, no `.archived/`, no `.research/` and no other lane.
-- Prod is produced **only** by a filtered promotion of `dev`:
-  `dev-tools/promote-to-prod.sh --dry-run` first, then the same without `--dry-run`; the
-  commit is built with git plumbing from `dev`'s tree (never a filesystem copy — `upstream/`
-  is `* -text` and a CRLF rewrite breaks `git am`), its parent is the previous `main`, and it
-  names the `dev` commit it was cut from. **Never force-push `main`.** Pushing `main` is an
-  owner action.
-- **`dev` is the working branch**: research, receipts, handoffs, archived lanes, skills, and
-  the promotion tool land here first. Direct pushes to both branches are blocked; agents push
-  topic branches and the owner merges. **Do NOT open PRs** — push the commits, report the
-  branch name + commit range, and stop.
-- `deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
-  (`site/lane.env`) are `main`. **Do not change them**: `cluster sync` requires the deployed
-  commit to be published on `origin/main`, so a node-side branch switch would change the
-  served artefact just to reorganize files.
+Two branches, one direction: **everything is authored on `dev`; `main` is generated from it.**
+This file is identical on both branches (it is promoted like everything else), so edit it on
+`dev` only, never directly on `main`.
+
+| | `dev` | `main` |
+|---|---|---|
+| role | working branch | prod: exactly what the four nodes pull and serve |
+| writes | topic branches, merged by the owner | only a filtered promotion of `dev`, merged as a PR |
+| history | the real history — research, decisions, re-vendors | a linear sequence of filtered snapshots, each naming the `dev` commit it was cut from |
+
+### What each branch carries
+
+**`main` (prod) — this is the complete whitelist; nothing else belongs there:**
+
+| path | why |
+|---|---|
+| `deepseek-v41-flash-christopherowen/upstream/**` | the vendored tree; `build prepare` needs every patch byte |
+| `deepseek-v41-flash-christopherowen/bin/**` | `start.sh` / `stop.sh` / `guard.sh` |
+| `deepseek-v41-flash-christopherowen/site/fabric/**` | fabric facts, netplan, preflight, host scripts |
+| `deepseek-v41-flash-christopherowen/site/{lane.env,gate-gid-slot.sh,FROM-ZERO.md}` | lane constants, the GID gate, the rebuild runbook |
+| `deepseek-v41-flash-christopherowen/{README.md,.gitattributes}` | ops doc; `* -text` is load-bearing for patch bytes |
+| `model-name-proxy/**` | the stable client-facing name (`spark-llm`) |
+| `README.md`, `AGENTS.md`, `.gitignore` | repo entry point, this guide, worktree hygiene |
+
+**`dev` carries all of the above, plus this dev-only material (never promoted):**
+
+- `<recipe>/research.md` — provenance, dated changelog, gate receipts, watchlist
+- `<recipe>/site/bench/**` — benchmark receipts
+- `.agents/**` — skills
+- `.archived/**` — the three retired 4x lanes and the 2-node era
+- `.research/**` — handoffs and local scratch
+- `dev-tools/**` — the promotion tool and its manifests
+
+### Adding something new: decide the branch first
+
+- A file the **lane needs at runtime** (config, host script, gate, doc) belongs on prod. Author
+  it on `dev`; if it is a **new path**, amend the whitelist in `dev-tools/promote-to-prod.sh`
+  (`KEEP_EXACT` / `KEEP_DIRS`) **and** the table above, in the same `dev` commit. A promotion
+  refuses any path outside the whitelist and reports it, so the two cannot drift silently.
+- Research, measurements, receipts, handoffs, skills, archived lanes, scratch: **`dev` only**.
+  Never add them to the whitelist.
+- Unsure: `dev`. Prod gains a path only by an explicit whitelist change, never by accident.
+
+### Promoting (owner-run; agents prepare, never push `main`)
+
+1. On `dev`, with a clean worktree and `dev == origin/dev`, run
+   `dev-tools/promote-to-prod.sh --dry-run`, then the same without `--dry-run` (it writes a
+   `prod-staging` ref and does not push). The tree is built with git plumbing, never a
+   filesystem copy — `upstream/` is `* -text` and a CRLF rewrite would break `git am` of the
+   patch closure.
+2. Check the dry run: the file list against the table above, no paths outside the whitelist, no
+   forbidden paths, and the mode-100755 count matching the source tree.
+3. Push the staging commit as a topic branch and open a PR **→ `main`**. The repository ruleset
+   on `main` rejects direct pushes (`GH013`), even a fast-forward.
+4. Merge with **"Rebase and merge"**: it keeps the parent, the tree and the `Promotion-*`
+   trailers, and `promote-to-prod.sh` reads `Promotion-Base:` to prove `main` has not moved. A
+   merge commit's auto-message and a squash both drop the trailers and break the next run.
+5. **Never force-push `main`**, and never commit to it directly. Agents push topic branches and
+   report them; the owner opens and merges the PRs.
+
+After a promotion the nodes run `git pull --ff-only` on `main`. If the promoted tree changed a
+serving value, that is a separate bring-up step — never fold it into the promotion.
+
+### Deployment facts that must not change
+
+`deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
+(`site/lane.env`) are `main`. Do not change them: `cluster sync` requires the deployed commit to
+be published on `origin/main`, so pointing the nodes at another branch would change the served
+artefact just to reorganize files.
 
 ## What this repository is
 
@@ -35,7 +87,7 @@ runbook and `bin/{start,stop}.sh`. NCCL ships inside the lane's own image.
 
 | lane | weights | context / KV | control | upstream |
 |---|---|---|---|---|
-| `deepseek-v41-flash-christopherowen` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / 10.5 GiB KV per rank (16 seqs) | `./bin/start.sh` → `upstream/bin/spark cluster start` | vendored `christopherowen/spark-ds41f` `spark-ds41f-1126` @ `890f8654` |
+| `deepseek-v41-flash-christopherowen` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / 10.5 GiB KV per rank (16 seqs) | `./bin/start.sh` → `upstream/bin/spark cluster start` | vendored `christopherowen/spark-ds41f` — deploy only a promoted `spark-ds41f-*` tag; the pinned tag is `site/lane.env` `PIN_TAG` |
 
 The lane serves `deepseek-v41-flash` on `:8000` behind the model-name proxy, which presents
 the stable client name `spark-llm`, so clients never change when the engine does.

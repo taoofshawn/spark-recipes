@@ -115,7 +115,7 @@ means "adopt upstream's value", not "delete the recipe".
 |---|---|---|---|
 | 1 | `host.home` | `/home/sdrew` → `$HOME` | **REVERTED 2026-12-06 on `dev`.** The pin's `$HOME` is ours now; `node_home()` resolves it per node from the map's `ssh_user`, so it is `/home/sdrew` on the nodes and from a controller. Verified statically — `doctor` OK, `render spark-0f0b` byte-identical before and after — so the launched config does not change. |
 | 2 | `deployment.path` / `.repository` | this repo + `…/upstream` → upstream's repo + `~/projects/spark-ds41f` | **KEEP.** It is how the vendored tree deploys, and it is the same repo the nodes already pull. |
-| 3 | `distributed.master_addr` / `.master_port` | `10.69.43.170:29520` → `10.0.1.71:9999` | **KEEP.** Upstream's is a example fabric address on a different subnet. Also settable via `site.json` `set` now. |
+| 3 | `distributed.master_addr` / `.master_port` | `10.69.43.170:29520` → `10.0.1.71:9999` | **KEEP.** Upstream's is an example fabric address on a different subnet. It is also one of the values `site.json` `set{}` will own once the pin carries it (R2). |
 | 4 | `environment.{GLOO,TP}_SOCKET_IFNAME`, `shapes.tp4-ring.environment.NCCL_SOCKET_IFNAME` | `wlP9s9` → `enP7s7` | **KEEP.** The wired NIC is DOWN at this location; `wlP9s9` is the live management link. |
 | 5 | `shapes.tp4-ring.environment.NCCL_IB_GID_INDEX` | absent → `3` | **KEEP absent.** This lane finds GIDs by address (`SPARKNET_ROCE_SUBNETS`); a pinned index is wrong whenever the kernel files them differently — that is exactly what `site/gate-gid-slot.sh` guards. |
 | 6 | `shapes.tp4-ring.nodes_config` | `config/nodes-ring4.json` → `…local.json` | **KEEP.** Consequence of O1. |

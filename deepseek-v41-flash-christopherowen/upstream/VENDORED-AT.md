@@ -37,9 +37,11 @@ assumed it was. Scripts: `.research/spark-ds41f-adoption/scratch/patches/`.
 | O3 | `spark_ds41f/cluster.py` | `profile_committed()` resolves `config/*.json` under the checkout's own path (via `git rev-parse --show-toplevel`) | git resolves `REV:config/x.json` from the top level → always False → the first `cluster sync` aborts "the deployed commit does not carry it" |
 | O4 | `config/site.json` (**new**, `git add -f`) | `{"shape": "tp4-ring-4k"}` | ignored by upstream's `.gitignore`; without it the site's shape does not reach the nodes |
 
-`config/cluster.json` is also rewritten for this site (home, deployment, master, sockets, GID
-pin dropped, `tp4-ring-4k` added, served name, 4 KiB allocator). It is a **site file**, not a
-patch: the release lock lives in `releases/spark-ds41f-1126/cluster.json` and is untouched.
+`config/cluster.json` is also rewritten for this site (deployment, master, sockets, GID pin
+dropped, `tp4-ring-4k` added, served name, 4 KiB allocator). `host.home` is the pin's own
+`$HOME` again since 2026-12-06 — `node_home()` resolves it per node from the map's `ssh_user`.
+It is a **site file**, not a patch: the release lock lives in
+`releases/spark-ds41f-1126/cluster.json` and is untouched.
 
 **At 1126 the re-vendor is where most of O1–O4 stop being optional edits and become
 inherited behaviour.** Upstream added `$HOME` as `host.home` and `config/site.json` as a

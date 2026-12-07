@@ -689,8 +689,8 @@ with the pin tree (`890f8654`), from the repo index: **1,486 tracked files, 1,47
 `config/nodes-ring4.json`, `config/site.json` and S1's patch; the 6 edits are
 `config/cluster.json`, `upstreams.lock.json`, the 1126 source manifest,
 `spark_ds41f/{config,cluster}.py` and the sparknet `series`. `config/cluster.json` at leaf level:
-ours 506 leaves, pin 502, union 517, **39 differ**; `serve_args[2]` (`--served-model-name`) is
-the only differing serve-arg element.
+ours 506 leaves, pin 502, union 517, **39 differ** (38 after the same-day `host.home` adoption
+below); `serve_args[2]` (`--served-model-name`) is the only differing serve-arg element.
 
 **three corrections, all made in the docs in this pass:**
 
@@ -733,14 +733,22 @@ container), and a 1126 boot should keep the 1120 rollback path warm.
   one-lane simplification is explicitly declined rather than owed.
 - **vendoring DEFERRED** (R1): `main` is a filtered export and `deployment.repository` / `.path`
   name this repo and subtree, so a standalone checkout is a serving change, not a tidy-up.
-- **R2 (`site.json` `set{}`) got more attractive**: upstream ships per-site knobs that way, and
-  the next release's CED fix is set through it. Still boot-window work.
-- **`host.home` → `$HOME` (leaf 1) is still the one clean revert**, and it is safe on this node
-  map (`ssh_user: sdrew`) — same paths, less hardcoding.
+- **R2 (`site.json` `set{}`) is not available at this pin.** `set{}` is post-1126: `50aa26a` is
+  not an ancestor of `890f8654`, and 1126's `docs/setup.md` documents `site.json` for the *shape*
+  only. The switch waits for a re-vendor that reaches a release carrying it.
+- **`host.home` → `$HOME` (leaf 1) was the one clean revert, and it is done** — see the
+  follow-up below.
 
-**not done:** no `cluster.json` / `site.json` edit (all of them are boot-window work), no image
-build, no boot, no gates. P6 (promote 1126 + bring it up) and P7 (thermal units into the repo)
-are untouched.
+**Follow-up (same day): leaf 1 adopted on `dev`.** `config/cluster.json` `host.home` is `$HOME`
+now (`6371047`), the pin's value. `node_home()` resolves it from the map's `ssh_user`, so the
+paths are unchanged. Verified statically, no build, nothing sent to the nodes: `bin/spark doctor`
+→ `configuration OK`, and `bin/spark --cluster-config config/cluster.json render spark-0f0b` is
+**byte-identical** before and after. The leaf count drops 39 → 38; `deployment.path` still holds
+`{home}` and `bin/start.sh`'s drift check still matches its suffix.
+
+**not done:** the `site.json` `set{}` migration (blocked at this pin; it rides the next
+re-vendor), no image build, no boot, no gates. P6 (promote 1126 + bring it up) and P7 (thermal
+units into the repo) are untouched.
 
 **files:** `README.md`, `upstream/VENDORED-AT.md`, this entry. Branch `dev`; prod gets `README.md`
 and `VENDORED-AT.md` only at the next promotion.
@@ -758,8 +766,8 @@ from serving, and it is serving 1120 today.
 | item | state | consequence |
 |---|---|---|
 | **1126 re-vendor** | committed (2026-12-02) and on both branches; `doctor` → `configuration OK` on a clean checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120`; every 1126 claim in the docs is static verification until P6 (`build prepare --lock` must print `fbcea6997275` / `402482c637fd`, then build → distribute → `./bin/start.sh` → gates) |
-| **`host.home` → `$HOME`** (leaf 1) | recommended, **not applied** | a one-line `cluster.json` edit; safe here because `config/nodes-ring4.json` carries `ssh_user: sdrew`, so `{home}` resolves to the same paths |
-| **`site.json` `set{}` migration** (R2) | recommended, **not applied** | would move `master_addr`, `home`, `deployment.*` and socket names out of `cluster.json`; boot-window work, and the next upstream release sets new per-site knobs this way |
+| **`host.home` → `$HOME`** (leaf 1) | **adopted 2026-12-06** (`6371047`): `doctor` OK, `render spark-0f0b` byte-identical | nothing left to verify statically; the 1126 boot (P6) exercises it |
+| **`site.json` `set{}` migration** (R2) | **blocked at this pin** — `set{}` is post-1126 (`50aa26a` is not in `890f8654`; 1126's docs cover the shape only) | adopt it in the same change as the next re-vendor, then move `master_addr`, `home`, `deployment.*` and socket names |
 | branch split | `main` = filtered export (recipe + `upstream/` + `site/fabric/` + proxy); `research.md` and `site/bench/**` are **dev-only** | the divergence table in `README.md` ships on both branches; the receipts behind it exist only on `dev` |
 
 ### Outside this repo — host, owned by `ansible-sparks`

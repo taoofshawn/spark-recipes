@@ -1,7 +1,8 @@
 # research.md — `deepseek-v41-flash-christopherowen`
 
-Provenance, decisions, measurements and watch items for the second DeepSeek-V4.1-Flash lane.
-`README.md` is the ops doc; this file is the audit trail.
+Provenance, decisions, measurements and watch items for the DeepSeek-V4.1-Flash lane — the
+repo's only active lane since the 2026-12-06 reorg. `README.md` is the ops doc (and carries the
+live divergence table); this file is the audit trail, and it is `dev`-only.
 
 ---
 
@@ -673,20 +674,110 @@ plan, three corrections), `site/FROM-ZERO.md` (start order), this entry.
 
 ---
 
-## Open items — the live list (updated 2026-11-30)
+## 2026-12-06 — post-reorg upstream recheck; the divergence document reconciled
+
+**what:** ran the upstream pass again after the dev/prod reorg
+(`.research/HANDOFF-20261206-dev-prod-branch-reorg.md`, P0–P5) and updated the divergence
+document — `README.md` §"How this recipe differs from upstream" (post-reorg outcome table +
+an upstream-recheck block), `upstream/VENDORED-AT.md` §"Upstream drift", and this file.
+**Docs only:** no config change, no build, no boot. The lane still serves `spark-ds41f:1120`
+and the 1126 tree is still unbuilt (P6).
+
+**verified — the divergence table is still exact at the pin.** Every vendored blob compared
+with the pin tree (`890f8654`), from the repo index: **1,486 tracked files, 1,476 byte-identical,
+6 edited, 4 added, 0 unexplained** — unchanged by the reorg. The 4 added are `VENDORED-AT.md`,
+`config/nodes-ring4.json`, `config/site.json` and S1's patch; the 6 edits are
+`config/cluster.json`, `upstreams.lock.json`, the 1126 source manifest,
+`spark_ds41f/{config,cluster}.py` and the sparknet `series`. `config/cluster.json` at leaf level:
+ours 506 leaves, pin 502, union 517, **39 differ**; `serve_args[2]` (`--served-model-name`) is
+the only differing serve-arg element.
+
+**three corrections, all made in the docs in this pass:**
+
+1. **"21 leaves" → 39.** The 2026-12-02 audit's count was an undercount, and
+   `shapes.tp4-ring.notes` (ours appends the site's 2-PF-subset sentence) had **no row at all**.
+   It is row 15 now, verdict KEEP (prose only). Reproducible method: flatten both JSONs to leaf
+   paths, union the key sets, diff values.
+2. **"main was 63 commits past the pin" → 39** in `VENDORED-AT.md`.
+   `git rev-list --count 890f8654..18fd762c` = 39 at the very tip that section named; the 63
+   most likely counted PR numbers or pre-merge branches. `890f8654..origin/main` = 49 today.
+3. **"1,481 / 1,488 files" → 1,482 closure + 4 site files = 1,486 tracked.** Both figures were
+   off (by one and two); measured with `git ls-files` and with a disk count, which agree.
+
+**upstream pass (2026-12-06):**
+
+| check | result |
+|---|---|
+| releases | `spark-ds41f-1126` is still Latest (2026-11-26); `candidate-54` / `candidate-73` are older pre-releases; **no `candidate-78` tag yet** |
+| `main` | tip `4cc0b8c8`, **49 commits past the pin**, 10 since `18fd762c`; only `config/release-tests.json` (+1 line) among build/serve inputs — same image, same serve args |
+| open PRs | 15, all experiments/receipts or docs. **#1348 (4 KiB contiguous pool) closed, not merged**; #1360 = `candidate-78` tp4-switched qualification (correctness clean, mixed-prefill regression vs 1126) |
+| issues | **#1356 open** (new): short prompt-logprobs beside live decodes kills the engine; reported on 1120, 1126 same code path. **#1036 open** (pre-existing): XID 43 engine deaths, now six external sites, including **1126 on 4 KiB pages** (2026-12-01) and the qualified 64 KiB shape (2026-12-01, 2026-12-05) |
+| forum `t384438` | 252 posts, last 2026-12-06. p235: next-release benching began 2026-12-01, "followed by a release". p248: the CED replay fix ships as a `site.json` `set{}` value. p250: another four-node site also runs P-core 3.0 GHz + GPU clock caps (supports H1/H2). p241–p243: fan-control paperwork and the `host.fan_control` kernel-readiness fix (#1358) |
+| checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` head is `08c8657f` "Add chat template" (2026-11-10), one commit after our pinned `1bae0e10` snapshot. 1126 is also on `1bae0e10`, and this lane renders with vLLM's own `deepseek_v41` renderer — nothing to do; re-pin the revision only if a re-vendor ever switches to the hub chat template |
+
+**XID 43 matters for the cut-over decision, not for the pin.** The newest #1036 report (12-05,
+qualified 64 KiB shape) shows a **21 s hole with the Engram row reader healthy** — so the bounded
+waits are not the trigger, and the remaining suspects are a sparknet proxy stall or a real GPU
+fault; upstream cannot tell them apart without more instrumentation. Two reports are on 1126,
+one of them on 4 KiB pages, so **1126 is not clearly safer than 1120 on this class**. This lane
+has not seen an XID 43 death in ~2 weeks of serving 1120. The operational response is unchanged:
+`bin/stop.sh` captures the four logs before removing containers (the engine log is only in the
+container), and a 1126 boot should keep the 1120 rollback path warm.
+
+**reorg reconciliation — what the completed reorg changed in the recommendations:**
+
+- **proxy KEPT** (owner decision D3) → **leaf 10 KEEP** stands, but its reason changes: it tracks
+  `BACKEND_MODEL=deepseek-v41-flash`, not a sibling lane. The audit's "archive the proxy" is
+  recorded as **declined**, not pending.
+- **guard table KEPT deliberately** (R3): it detects a stale container from a retired lane; the
+  one-lane simplification is explicitly declined rather than owed.
+- **vendoring DEFERRED** (R1): `main` is a filtered export and `deployment.repository` / `.path`
+  name this repo and subtree, so a standalone checkout is a serving change, not a tidy-up.
+- **R2 (`site.json` `set{}`) got more attractive**: upstream ships per-site knobs that way, and
+  the next release's CED fix is set through it. Still boot-window work.
+- **`host.home` → `$HOME` (leaf 1) is still the one clean revert**, and it is safe on this node
+  map (`ssh_user: sdrew`) — same paths, less hardcoding.
+
+**not done:** no `cluster.json` / `site.json` edit (all of them are boot-window work), no image
+build, no boot, no gates. P6 (promote 1126 + bring it up) and P7 (thermal units into the repo)
+are untouched.
+
+**files:** `README.md`, `upstream/VENDORED-AT.md`, this entry. Branch `dev`; prod gets `README.md`
+and `VENDORED-AT.md` only at the next promotion.
+
+---
+
+## Open items — the live list (updated 2026-12-06)
 
 This is the **durable** list; `.research/` is gitignored scratch and its handoffs are working
-documents, not the record. The WFE work is complete and shipped (S1); nothing below blocks the lane.
+documents, not the record. The WFE work is complete and shipped (S1); nothing below blocks the lane
+from serving, and it is serving 1120 today.
+
+### Recipe state — the tree is ahead of the lane
+
+| item | state | consequence |
+|---|---|---|
+| **1126 re-vendor** | committed (2026-12-02) and on both branches; `doctor` → `configuration OK` on a clean checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120`; every 1126 claim in the docs is static verification until P6 (`build prepare --lock` must print `fbcea6997275` / `402482c637fd`, then build → distribute → `./bin/start.sh` → gates) |
+| **`host.home` → `$HOME`** (leaf 1) | recommended, **not applied** | a one-line `cluster.json` edit; safe here because `config/nodes-ring4.json` carries `ssh_user: sdrew`, so `{home}` resolves to the same paths |
+| **`site.json` `set{}` migration** (R2) | recommended, **not applied** | would move `master_addr`, `home`, `deployment.*` and socket names out of `cluster.json`; boot-window work, and the next upstream release sets new per-site knobs this way |
+| branch split | `main` = filtered export (recipe + `upstream/` + `site/fabric/` + proxy); `research.md` and `site/bench/**` are **dev-only** | the divergence table in `README.md` ships on both branches; the receipts behind it exist only on `dev` |
 
 ### Outside this repo — host, owned by `ansible-sparks`
 
 | item | state | consequence |
 |---|---|---|
-| **`cpu-clocks.service` has never survived a reboot** | installed 2026-11-27, applied live; uptime is 3 weeks 5 days, so no boot has tested it. `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or post-boot check exists** | after any reboot or DGX OS OTA the P-core cap and `auto_select=0` may silently revert, and nothing reports it. Verify with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
+| **`cpu-clocks.service` has never survived a reboot** | installed 2026-11-27, applied live; uptime is 4 weeks 1 day at 2026-12-06, so no boot has tested it. `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or post-boot check exists** | after any reboot or DGX OS OTA the P-core cap and `auto_select=0` may silently revert, and nothing reports it. Verify with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
 | `cpu-clocks.service` has no source of truth in this repo | node-local file; the playbook lives in `ansible-sparks` | a reimaged node loses the cap entirely |
 | GPU lock changed `-lgc 250,2100` → `250,2000` | live on all four, undocumented in this repo | every number since 2026-11-28 is at ~1976 MHz, not ~2073; the pre-cap `2026-11-22` receipt is reference-only |
-| 64 KiB kernel + memory-saver | `doctor --live` recommends both; **deliberately not adopted** (D5) | the lane stays `--unqualified-shape`. Adopting them is a host-wide change affecting every lane |
+| 64 KiB kernel + memory-saver | `doctor --live` recommends both; **deliberately not adopted** (D5) | the lane stays `--unqualified-shape`. Adopting them is a host-wide change (kernel line + out-of-tree DKMS module), not a recipe edit |
 | 8 other `doctor --live` WARNs | NVMe APST, NVMe coalescing, wifi-off, desktop services, DRM modeset, UEFI order ×2, fragmentation | all pre-existing and deliberate; do not `nmcli radio wifi off` (the mgmt network **is** `wlP9s9`) |
+
+### Open upstream faults that can kill the engine
+
+| fault | state | what we do about it |
+|---|---|---|
+| **#1356 — short prompt-logprobs request beside live decodes** (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`, then `EngineDeadError`) | **open**, no fix, no reproduction upstream; reported on 1120, `prompt_logprob.py` unchanged in 1126 so 1126 is probably exposed | keep `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint (the reporter's site returns 400 for them); never run the #1337 parity probe, whose control sends `prompt_logprobs: 0`, on a live ring. Our clients are agent-shaped and normally send none of these, which is why it has not bitten us |
+| **#1036 — XID 43 engine deaths** | **open** (16 comments, last 2026-12-05), six external sites; reports now include **1126 on 4 KiB pages** and the qualified 64 KiB shape. The newest data shows a 21 s no-step hole with the Engram row reader healthy, so the bounded waits are not the trigger | no mitigation known. Never lose the logs: `bin/stop.sh` captures all four before removing containers. A 1126 boot keeps the 1120 image as rollback. Not seen on this lane in ~2 weeks on 1120 |
 
 ### Engine-side, not started
 
@@ -704,8 +795,11 @@ documents, not the record. The WFE work is complete and shipped (S1); nothing be
 
 | item | action |
 |---|---|
-| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. If a WFE wait lands upstream, prefer theirs and retire S1 |
-| forum `t384438` | read before any re-pin; external 4 KiB receipts appear there |
+| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **The next release is imminent** (benching started 2026-12-01; `candidate-78` qualification in flight, #1360): re-check at the tag, do not chase `main`. If a WFE wait ever lands upstream, prefer theirs and retire S1 |
+| `main` since 1126 | rechecked 2026-12-06: 49 commits, host tooling + docs + tests only, no image or serve-arg change. #1348 (4 KiB contiguous pool) is **closed unmerged** — that is what keeps leaf 7 |
+| issues **#1356** and **#1036** | both open engine-kill faults (see the table above). Re-read before any boot, bench or endpoint-probe window |
+| forum `t384438` | read before any re-pin; external 4 KiB receipts and the next-release announcements appear there |
+| HF checkpoint `…-1017` | head is `08c8657f` "Add chat template" (2026-11-10) against our pinned `1bae0e10`; upstream 1126 is also on `1bae0e10`, so nothing to do until a re-vendor changes the renderer |
 
 ---
 

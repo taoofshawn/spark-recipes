@@ -3,7 +3,8 @@
 - **upstream:** `github.com/christopherowen/spark-ds41f` (Apache-2.0)
 - **pin:** tag **`spark-ds41f-1126`** (annotated, 2026-11-26) → commit
   `890f8654bb484cb4b5006f7e9c26d50cb60c3610`
-- **vendored:** 2026-12-02, closure-only (1,481 files). `.git` stripped; this tree is a
+- **vendored:** 2026-12-02, closure-only (**1,482** files from the 1126 closure + 4 site files =
+  **1,486 tracked files** after the site layer). `.git` stripped; this tree is a
   subdirectory of `spark-recipes`, so `deployment.repository` is *this* repo and
   `deployment.path` is `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.
 - **previous plan:** a fork (`taoofshawn/spark-ds41f`, branch `site-shawndo`) — superseded.
@@ -93,8 +94,9 @@ git -C <a checkout at 890f8654> diff --stat 890f8654 -- .     # expect exactly 6
                                                               # manifests/sources/2026-11-26-…-source.json,
                                                               # spark_ds41f/{config,cluster}.py,
                                                               # experiments/…/sparknet/series
-                                                              # + 6 added: nodes-ring4.json, site.json,
+                                                              # + 4 added: nodes-ring4.json, site.json,
                                                               # the S1 patch, VENDORED-AT.md
+                                                              # (1,476 of the 1,486 tracked files are byte-identical)
 
 # 3. it still works
 python3 bin/spark doctor                    # configuration OK
@@ -123,12 +125,32 @@ with a default text-mode writer is what produced CRLF in `cluster.json` and `clu
 the first attempt; the appliers now force `newline="\n"`, but the vendored *unmodified* files
 must never pass through a text-mode copy tool either.
 
-## Upstream drift at adoption
+## Upstream drift
 
-`main` was **63 commits past the pin** (tip `18fd762c`, 2026-12-02, after `candidate-77`).
-Those are candidate work — DFly2 drafting (0870), MoE grouped GEMM, a 4 KiB contiguous-pool
-experiment (#1348, still an open PR) — never a deployment branch. Deploy only a promoted
-`spark-ds41f-*` tag. The post-1126 `main` commits that *do* matter are host tooling only:
-site settings without a commit (`config/site.json.set`, 50aa26a), first-start progress and
-model/kernel checks, LLDP-aware cabling, fan-control 0.1.5 and a GLP warning line — none
-touch the image or serve args, so 1126 remains the right pin until a new tag ships.
+Rechecked **2026-12-06**. `main` is **49 commits past the pin**
+(`git rev-list --count 890f8654..origin/main`; tip `4cc0b8c8`), 10 of them since the 2026-12-02
+audit's `18fd762c`. **None of it changes the image or the serve args:** the only build/serve
+input touched in `890f8654..main` is `config/release-tests.json` (+1 line) — no
+`config/cluster.json`, `upstreams.lock.json`, `releases/` lock, `docker/` or `requirements/`
+change. The rest is candidate work under `experiments/` (candidate-75/76/77/78, DFly2 drafting
+`0870`, PP, and the 4 KiB contiguous-pool experiment #1348, **closed unmerged**) plus host
+tooling on `main`: site settings without a commit (`config/site.json.set`, `50aa26a`),
+first-start progress and model/kernel checks, `sync_node_map --hostname` (#1344), LLDP-aware
+cabling, fan-control 0.1.5 with driver-refusal handling and `host.fan_control` honoured
+(#1355/#1358), `configure-time-sync` and a hardware-clock warning in `doctor --live` (#1364),
+and GLP/first-start warning lines.
+
+The earlier revision of this section said "**63** commits past the pin" at that same tip; the
+figure is not reproducible — `git rev-list --count 890f8654..18fd762c` is **39**. Most likely it
+counted PR numbers or pre-merge branches. Use the command, not the prose.
+
+**Deploy only a promoted `spark-ds41f-*` tag, and the next one is imminent** — the owner said
+benching for it started 2026-12-01 and a release follows (forum `t384438` p235, 2026-12-02), and
+`candidate-78` qualification is in flight (#1360, forum p251). Do **not** re-vendor to `main`;
+re-pin when the tag ships.
+
+Two upstream facts outlive this pin: **#1348** is closed unmerged, so nothing upstream replaces
+`expandable_segments` on 4 KiB pages (divergence leaf 7 stays as it is); and **#1356** is open
+and unfixed — a short prompt-logprobs request beside live decodes kills the engine, and
+`prompt_logprob.py` is unchanged in 1126, so this lane is probably exposed. Keep
+`prompt_logprobs`, and `echo` + `logprobs`, off the endpoint until it is fixed.

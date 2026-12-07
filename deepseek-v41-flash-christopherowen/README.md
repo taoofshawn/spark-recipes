@@ -7,15 +7,16 @@ DeepSeek-V4.1-Flash **1017 release**
 (TP4) + sparknet one-shot ring collectives + the TileLang kernel family. Stock weights, zero
 weight modification, no separate drafter (DSpark/Engram live inside the checkpoint).
 
-This is the **second** DeepSeek-V4.1-Flash lane in this repo. It differs from
-`deepseek-v41-flash-tp4-switchless` (SGLang/knapcio) in engine, transport
-(`oneshot-ring4` + in-image NCCL vs the host four-PF lib) and shape. **Both serve the same
-model name**, so switching between them needs no proxy edit.
+This is the **only active lane** in this repo. The 2026-12-06 reorg archived the other three 4x
+lanes — including `deepseek-v41-flash-tp4-switchless` (SGLang/knapcio), which this recipe once
+shared the served name with — under `.archived/2026-12-archive/` on `dev`. Nothing here reads
+them. `model-name-proxy` stays on purpose (owner decision, 2026-12-06): clients keep calling
+`spark-llm`, and the backend keeps answering `deepseek-v41-flash` (see R4 / leaf 10).
 
 | | |
 |---|---|
 | upstream pin | **`spark-ds41f-1126`** → commit `890f8654` (`VENDORED-AT.md`) |
-| vendored | in-repo under `upstream/` (closure-only tree; 1,488 files after the site layer) |
+| vendored | in-repo under `upstream/` (closure-only tree; 1,486 tracked files after the site layer — 1,482 from the 1126 closure + 4 site files) |
 | image | `spark-ds41f:1126`, built locally by `upstream/bin/spark build image` |
 | shape | `tp4-ring-4k` — 1M ctx / 16 seqs / 8,192 batched / KV 10.5 GiB, stock 4 KiB kernel |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
@@ -38,7 +39,7 @@ reasons keep us on 4 KiB:
 1. **The host baseline is a repo-wide, measured pin.** `6.17.0-1032-nvidia` was chosen because
    the 7.x line breaks switchless-ring NCCL/RoCE (`ibv_reg_mr_iova2` ENOMEM → OOM deadlock,
    forum 383023 / 381911). The kernel packages are `apt-mark hold`-ed on all four nodes, and
-   the host is shared by every lane. Upstream's *qualified* `tp4-ring` wants
+   the host is the same one any future recipe here would run on. Upstream's *qualified* `tp4-ring` wants
    `7.0.0-1019-nvidia-64k` **plus** the out-of-tree `dgx-spark-memory-saver` DKMS module — i.e.
    a different kernel line than this cluster runs.
 2. **Our 4 KiB shape is upstream's own documented fallback**, not an invention. `docs/setup.md`
@@ -62,17 +63,31 @@ side effect of a re-vendor.
 are upstream files edited in place (the sparknet `series` counts as one of the six). Nothing else is touched: the engine, the 742 vLLM patches, sparknet,
 TileLang, the scheduler, the guards and the CLI are upstream's.
 
+Re-verified 2026-12-06, after the reorg, by comparing every vendored blob with the pin tree:
+unchanged. `config/cluster.json` differs in **39 leaf paths**, counted by flattening both JSON
+files to leaf paths (ours 506, pin 502, union 517); the leaf table below covers all 39, and
+`serve_args[2]` (`--served-model-name`) is the only serve-arg element that differs. The
+2026-12-02 audit's "21 leaves" was an undercount and `shapes.tp4-ring.notes` (row 15) was
+missing from the table; both are corrected here.
+
+**Verdict at a glance:** of the leaf/serve-arg divergences, **one is a revert** (`host.home` →
+`$HOME`), **one is a switch rather than a revert** (`site.json` `set{}`), and the rest are
+**keep** — each for a reason that survives the reorg. Of the four repo-level items, the reorg
+settled three (proxy **keep**, guard table **keep**, vendoring **defer**) and left one open
+(`set{}`). Nothing here is a difference to maintain for its own sake.
+
 ### Ours, outside the vendored tree
 
 | | what | why |
 |---|---|---|
-| `bin/{start,stop,guard}.sh` + `site/lane.env` | the recipe's control surface | upstream refuses only its *own* container names; this repo needs one lane at a time across **all four** lanes, and a stop that captures logs then **removes** containers |
+| `bin/{start,stop,guard}.sh` + `site/lane.env` | the recipe's control surface | upstream refuses only its *own* container names; the host must serve **one** lane at a time — including a stale container from a retired lane — and a stop that captures logs then **removes** containers |
 | `site/fabric/` | host fabric facts, committed netplan, preflight, NCCL identity check | the switchless ring's netplan/MTU/GID contract is site infrastructure, not a serving concern |
 
 ### The complete divergence table
 
-Verified by `diff -r` against the pin tree (`890f8654`): **6 files edited, 4 added, 1,476
-byte-identical.** "Revert" means "adopt upstream's value", not "delete the recipe".
+Verified at the 2026-12-02 audit (`diff -r` against the pin tree) and again on 2026-12-06 by
+blob comparison after the reorg: **6 files edited, 4 added, 1,476 byte-identical.** "Revert"
+means "adopt upstream's value", not "delete the recipe".
 
 #### Added inside `upstream/`
 
@@ -81,14 +96,14 @@ byte-identical.** "Revert" means "adopt upstream's value", not "delete the recip
 | O1 | `config/nodes-ring4.json` — our ring map, 2-PF subset per neighbour | upstream's map is `config/nodes-ring4.local.json` (its secret scan fails **tracked** `*.local.json`), and `config/nodes.json` is the 3-node triangle default that `cluster sync` rewrites | **KEEP.** No upstream equivalent can be committed. |
 | O2 | `spark_ds41f/config.py` — `-- .` on `git status` and `git ls-files` | the tree is vendored **inside** `spark-recipes`; unscoped, upstream's dirty check and secret scan see every other recipe and every unrelated file | **KEEP while the tree stays vendored.** Disappears only if we stop vendoring (see R1). |
 | O3 | `spark_ds41f/cluster.py` — `profile_committed()` resolves under the checkout's own path | git resolves `REV:path` from the **repo top level**; vendored one level down, the probe was always false and the first `cluster sync` aborted | **KEEP.** Same condition as O2. |
-| O4 | `config/site.json` — `{"shape": "tp4-ring-4k"}` | upstream git-ignores it; without it the site's shape never reaches the nodes | **KEEP the file**, but see R2 — at 1126 upstream made it a first-class site layer, and we should use that instead of committing it. |
+| O4 | `config/site.json` — `{"shape": "tp4-ring-4k"}` | upstream `.gitignore`s it; without it the site's shape never reaches the nodes | **KEEP the file** (`git add -f`; upstream still ignores it), but see R2 — 1126 added `set{}` so the *settings* can move there instead of into `cluster.json`. |
 | S1 | sparknet `0004` WFET doorbell park (`SPARKNET_ROCE_WFE=1`) | measured **−19.6 W four-node (−5.1 %)** with no latency cost; parks the RoCE proxy on the doorbell instead of spinning | **KEEP.** Best-measured piece of work we own here. Worth offering upstream as a PR. |
 
 #### Upstream files edited
 
 | # | divergence | why it exists | recommendation |
 |---|---|---|---|
-| C1 | `config/cluster.json` — 21 leaves | see the leaf table below | mixed; per-row verdicts below |
+| C1 | `config/cluster.json` — 39 leaves in 15 groups | see the leaf table below | mixed; per-row verdicts below |
 | C2 | `upstreams.lock.json` + `manifests/sources/2026-11-26-…-source.json` — sparknet re-pin (`patch_count 1`, `patch_head fbcea699`, `expected_tree 402482c6`) | required for S1 to build; upstream records `patch_count 0` | **KEEP** while S1 stays. If S1 ever lands upstream, both files revert to the pin verbatim. |
 | C3 | `experiments/…/candidate-55/sparknet/series` — lists only `0004` | v0.6.0 upstreamed our 0001–0003 identically, so re-listing them would fail `git am` | **KEEP.** Mechanical consequence of C2. |
 
@@ -96,34 +111,52 @@ byte-identical.** "Revert" means "adopt upstream's value", not "delete the recip
 
 | # | leaf | ours → upstream | recommendation |
 |---|---|---|---|
-| 1 | `host.home` | `/home/sdrew` → `$HOME` | **REVERT.** 1126 resolves `$HOME` per node from the map's `ssh_user`; that is strictly better and removes a hardcoded name. Verify with `doctor` before booting. |
+| 1 | `host.home` | `/home/sdrew` → `$HOME` | **REVERT — still open after the reorg.** 1126 resolves `$HOME` per node from the map's `ssh_user`, which is strictly better and removes a hardcoded name. `config/nodes-ring4.json` carries `ssh_user: sdrew`, so `{home}` resolves to the same paths today: this is a de-hardcoding, not a path change. Verify with `doctor` before booting. |
 | 2 | `deployment.path` / `.repository` | this repo + `…/upstream` → upstream's repo + `~/projects/spark-ds41f` | **KEEP.** It is how the vendored tree deploys, and it is the same repo the nodes already pull. |
 | 3 | `distributed.master_addr` / `.master_port` | `10.69.43.170:29520` → `10.0.1.71:9999` | **KEEP.** Upstream's is a example fabric address on a different subnet. Also settable via `site.json` `set` now. |
 | 4 | `environment.{GLOO,TP}_SOCKET_IFNAME`, `shapes.tp4-ring.environment.NCCL_SOCKET_IFNAME` | `wlP9s9` → `enP7s7` | **KEEP.** The wired NIC is DOWN at this location; `wlP9s9` is the live management link. |
 | 5 | `shapes.tp4-ring.environment.NCCL_IB_GID_INDEX` | absent → `3` | **KEEP absent.** This lane finds GIDs by address (`SPARKNET_ROCE_SUBNETS`); a pinned index is wrong whenever the kernel files them differently — that is exactly what `site/gate-gid-slot.sh` guards. |
 | 6 | `shapes.tp4-ring.nodes_config` | `config/nodes-ring4.json` → `…local.json` | **KEEP.** Consequence of O1. |
 | 7 | `shapes.tp4-ring.environment.PYTORCH_CUDA_ALLOC_CONF` | absent → `garbage_collection_threshold:0.6` | **KEEP absent** (i.e. do not add). Our value lives on `tp4-ring-4k`; putting anything on the base leaks into the 64 KiB shape. |
-| 8 | `shapes.tp4-ring-4k` (whole shape) | present → absent | **KEEP, but re-examine** under R4. |
+| 8 | `shapes.tp4-ring-4k` (whole shape) | present → absent | **KEEP, but re-examine only if this host moves to the 64 KiB kernel + memory saver** — then `tp4-ring` itself qualifies here and this site shape retires (D5). |
 | 9 | `default_shape` | `tp4-ring-4k` → `tp4-ring` | **KEEP.** Site default equals the shape we actually run. |
-| 10 | `serve_args[*].served-model-name` | `deepseek-v41-flash` → `deepseek-v4.1-flash` | **KEEP.** Matches the SGLang lane and the proxy's `BACKEND_MODEL`, so a lane switch needs no proxy edit. |
+| 10 | `serve_args[*].served-model-name` | `deepseek-v41-flash` → `deepseek-v4.1-flash` | **KEEP.** The SGLang lane is archived, but `model-name-proxy` still presents `spark-llm` and forwards to `BACKEND_MODEL=deepseek-v41-flash`; upstream's name would 404 every completion unless the proxy `.env` and the clients change in the same window (owner decision 2026-12-06: they do not, yet). |
 | 11 | `environment.SPARKNET_ROCE_WFE{,_SLICE_US,_DRAIN_US}` | present → absent | **KEEP.** S1's knobs; inert without S1. |
 | 12 | `glp` block | absent → GLP-27 alpha 2.0 | **KEEP absent** unless you want the steered second name; 1126 now degrades a missing vector to a warning rather than refusing, so removing the block is safe and is upstream's own supported "not serving it" state. |
-| 13 | `host.fan_control` | `false` → absent (defaults true) | **KEEP `false`.** No `dgx-spark-fan-control` module on these nodes (verified: 0 DKMS entries). Upstream warns rather than refusing. |
+| 13 | `host.fan_control` | `false` → absent (defaults true) | **KEEP `false`.** No `dgx-spark-fan-control` module on these nodes (verified: 0 DKMS entries). Upstream warns rather than refusing, and since 2026-12-02 the doctor/kernel-readiness check follows the site's setting (#1355, #1358), so `false` is now upstream's supported "this site runs without fan control" state. |
 | 14 | `container.expected_labels.…sparknet.tree` | `402482c6…` → `17394077…` | **KEEP.** It must equal what S1's build produces, or `build check` fails. |
+| 15 | `shapes.tp4-ring.notes` (base shape, prose) | ours appends "Site: 2-PF subset (`rocep1s0f0`/`f1`), sockets on `wlP9s9`." | **KEEP (prose only).** No runtime effect; it documents the subset where a reader of the qualified shape looks first. Revert it only if the site note moves off the base shape. |
 
-#### Repo-level coupling that only exists because other lanes exist
+#### Repo-level coupling (layout, guard, proxy)
 
 | # | divergence | why it exists | recommendation |
 |---|---|---|---|
-| R1 | **Vendoring itself** (the tree as a subdirectory instead of a checkout at the repo root) | the repo hosts four lanes behind one `deployment.repository`; a second checkout per node was judged worse | **RE-EXAMINE if archiving.** Archiving the other lanes removes the only reason for O2/O3 and most of C1. Upstream now deploys from a stock checkout of `main` with no commit; a standalone checkout (or a fork) would delete 3 of the 4 added files and 2 of the 6 edits. It would **not** delete S1 (that is engine work, not layout). |
-| R2 | `config/site.json` committed with `git add -f` | upstream git-ignored it before 1126 | **SWITCH to `site.json` `set{}`** for `master_addr`, `home`, `deployment.*`, socket names — upstream added exactly this so a site needs no commit. That would shrink C1 from 21 leaves to a handful. |
-| R3 | `bin/guard.sh` knows four lanes' container names | one lane at a time, repo-wide | **SIMPLIFY after archiving:** one served name and one container name left, so the guard collapses to "is `spark-ds41f` running" + port check. Keep the file; drop the table. |
-| R4 | `model-name-proxy` (serves `spark-llm` → `BACKEND_MODEL`) | exists because multiple lanes serve different model names | **ARCHIVE if this is the only lane.** With one lane there is nothing to switch, and its `SPOOF_FROM`/`BACKEND_MODEL` bookkeeping is pure risk (a stale value 404s every chat completion). Clients can point at `:8000` and use the real name. |
+| R1 | **Vendoring itself** (the tree as a subdirectory instead of a checkout at the repo root) | at adoption the repo hosted four lanes behind one `deployment.repository`, and a second checkout per node was judged worse | **DEFER — the reorg settled this the other way.** The reorg did not remove the reason: `main` is now a *filtered export* of `dev`, and `deployment.repository` / `.path` name this repo and this subtree, so a standalone checkout would change what every node checks out — a serving change, not a file move. A standalone checkout or fork would delete 3 of the 4 added files and 2 of the 6 edits (not S1 — that is engine work, not layout), but the gain is cosmetic. Revisit only with a planned re-deploy. |
+| R2 | `config/site.json` committed with `git add -f` | upstream `.gitignore`s it (`config/site.json` line) | **SWITCH to `site.json` `set{}` — recommended, still not done.** Upstream now uses `set{}` for per-site runtime knobs the next release adds (`VLLM_DS41_CED_REPLAY_WINDOW`, forum p248), so this is their supported path, not a trick. It would cut the `cluster.json` delta to the shape-local leaves; the `git add -f` stays necessary for the file itself while upstream ignores it. Do it in a boot window, not as a doc change. |
+| R3 | `bin/guard.sh` knows four lanes' container names | one lane at a time, repo-wide | **DECLINED at the reorg — keep the table.** One lane is left, but the guard's job is also to catch a *stale container from a retired lane*, which is exactly what a forgotten `glm53-*` or `dsv41-*` container is; `GUARD_KNOWN` keeps those patterns on purpose (`bin/guard.sh` header) and the repo guide says so. Collapsing to "is `spark-ds41f` running" is a separate edit with its own verification. |
+| R4 | `model-name-proxy` (serves `spark-llm` → `BACKEND_MODEL`) | exists because multiple lanes serve different model names | **KEEP (owner decision, 2026-12-06); the audit's "archive it" was declined.** `spark-llm` is a client contract independent of lane count, so "nothing to switch" was never the whole story — the cutover is a coordinated client change, not a reorg side effect. The risk stands: `BACKEND_MODEL=deepseek-v41-flash` must match leaf 10, and a stale value 404s every chat completion, so check `model-name-proxy/.env` after any served-name change. |
+
+### Upstream recheck — 2026-12-06
+
+The pin is still the right one. What changed upstream since the 2026-12-02 audit:
+
+| | |
+|---|---|
+| latest promoted release | **still `spark-ds41f-1126`** (2026-11-26). No newer `spark-ds41f-*` tag or release; `candidate-54` / `candidate-73` are older pre-releases. |
+| `main` drift | tip `4cc0b8c8`, **49 commits past the pin**, 10 of them since the audit's `18fd762c`. Of those, the only build/serve input touched is `config/release-tests.json` (+1 line) — no `cluster.json`, lock, release lock, `docker/` or `requirements/` change, so **same image and same serve args**. |
+| composition | host tooling and docs only: fan-control installer + driver-refusal handling (now follows `host.fan_control`, #1355/#1358), `configure-time-sync` and a hardware-clock warning in `doctor` (#1364), `sync_node_map --hostname` (#1344), onboarding/GLP warning lines, and new `TODO.md` levers. |
+| next release | **imminent** — upstream said benching started 2026-12-01 and a release follows (forum [p235](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/235)); `candidate-78` qualification is in flight ([#1360](https://github.com/christopherowen/spark-ds41f/pull/1360), forum [p251](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/251)). **Do not re-vendor to `main` now** — re-pin when the tag ships. |
+| 4 KiB pool PR | [#1348](https://github.com/christopherowen/spark-ds41f/pull/1348) is **closed, not merged**. Nothing upstream replaces `expandable_segments` on 4 KiB pages, so leaf 7 stays exactly as it is. |
+| site-layer knobs | `config/site.json` `set{}` is now how upstream ships per-site settings (e.g. the next release's `VLLM_DS41_CED_REPLAY_WINDOW=2560` CED fix, forum [p248](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/248)) — a second reason to adopt R2. |
+| model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` gained one commit after our pinned `1bae0e10` snapshot: `08c8657f` "Add chat template" (2026-11-10). Upstream's 1126 is also on `1bae0e10`, and this lane serves through vLLM's own `deepseek_v41` renderer, so there is nothing to do — but re-pin the revision if a future re-vendor switches to the hub chat template. |
+| **engine deaths (XID 43)** | [#1036](https://github.com/christopherowen/spark-ds41f/issues/1036) is **still open** and now has six external sites. The 2026-12-01 / 12-05 reports are on **1126** — both on 4 KiB pages and on the qualified 64 KiB shape — under light cached text plus one tool-heavy agent request (~117 k prompt tokens). The newest data rules out the Engram row wait (a 21 s hole with the reader healthy); the suspects are a sparknet proxy stall or a real GPU fault, and upstream cannot tell them apart yet. This lane has not seen it in ~2 weeks of serving 1120, so it is a risk to plan for at the 1126 cut-over (keep `bin/stop.sh`'s log capture — the engine log dies with the container), not a reason to stay put. |
+| **new engine risk** | [#1356](https://github.com/christopherowen/spark-ds41f/issues/1356) **open**: a short prompt-logprobs request beside live decodes kills the engine (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`). Reported on 1120; 1126 is probably affected (`prompt_logprob.py` is unchanged). Until upstream fixes it, keep `prompt_logprobs`, and `echo` + `logprobs`, off this endpoint, and run the [#1337](https://github.com/christopherowen/spark-ds41f/pull/1337) parity probe only on a drained ring. This matters here because an endpoint probe or a bench harness is exactly the kind of client that sends those fields. |
 
 ### Host-level changes that are NOT in this repo
 
-Both are owned by a separate `ansible-sparks` repo, **not tracked here**, and a reimaged node
-loses them. They are the "thermal/scheduling" work referred to in the `dev` branch's `research.md`.
+Both the thermal and the IOMMU work is owned by a separate `ansible-sparks` repo, **not tracked
+here**, and a reimaged node loses it. It is the "thermal/scheduling" work referred to in the
+`dev` branch's `research.md`.
 
 | # | change | what it does | measured | recommendation |
 |---|---|---|---|---|
@@ -150,33 +183,34 @@ in practice** and neither is in version control. That is the top standing risk i
   15.33 GiB, thread 383222). Both hold, and together they make the 4 KiB decision firmer, not
   weaker.
 
-### If this becomes the only lane (proposed archiving)
+### This is the only lane now (reorg done 2026-12-06)
 
-Owner intent: keep `deepseek-v41-flash-christopherowen`, archive the other three lanes, keep
-the thermal/scheduling host work. What that changes above:
+The other three lanes are archived under `.archived/2026-12-archive/` on `dev`, and `main` is a
+filtered export of `dev` (recipe + vendored tree + `site/fabric` + the proxy). What that decided:
 
-| divergence | becomes |
+| divergence | outcome after the reorg |
 |---|---|
-| O2, O3 (git scoping, `profile_committed`) | **still needed while vendored**, but their reason narrows from "four lanes share one repo" to "this tree is a subdirectory". A standalone checkout at the repo root deletes both. |
-| `config/site.json` committed (O4/R2) | **switch to `site.json` `set{}`** — upstream added it in 1126 exactly so a site needs no commit. Cuts `cluster.json` edits from 21 leaves to the few that are shape-local. |
-| `bin/guard.sh` four-lane table (R3) | **collapse to one name** (`spark-ds41f`) + port check. Keep the fail-closed behaviour. |
-| `model-name-proxy` (R4) | **archive.** With one lane there is nothing to switch, and its stale-`BACKEND_MODEL` failure mode (404s every chat completion) is pure downside. Clients use `:8000` and the real name. |
-| `SPOOF_FROM` / `BACKEND_MODEL` bookkeeping | disappears with the proxy. |
-| served name `deepseek-v41-flash` (leaf 10) | may **revert to upstream's `deepseek-v4.1-flash`** once the proxy is gone; the only reason for the hyphenated form was name-sharing with the SGLang lane. |
-| four-PF netplan, `site/fabric/*` | **keep unchanged** — the fabric is physical and this lane's 2-PF subset rides on it. |
-| H1/H2/H3 host units | **keep, and adopt the source of truth into `site/fabric/scripts/node/host/`.** They are the only thermal work, they are outside version control today, and nothing verifies them after a reboot. |
+| O2, O3 (git scoping, `profile_committed`) | **kept** — still required while the tree is vendored. Their reason narrows from "four lanes share one repo" to "this tree is a subdirectory", which is still true: the top level of `spark-recipes` is not this tree. |
+| `config/site.json` committed (O4/R2) | **kept as is for now**; switching to `set{}` is still the right cleanup, in a boot window. |
+| `bin/guard.sh` four-lane table (R3) | **kept deliberately** — it detects a stale container from a retired lane. |
+| `model-name-proxy` (R4) | **kept** (owner decision 2026-12-06): clients stay on `spark-llm`. |
+| served name `deepseek-v41-flash` (leaf 10) | **kept** — it follows the proxy's `BACKEND_MODEL`. |
+| `host.home` `/home/sdrew` (leaf 1) | **not reverted yet** — still the one clean "adopt upstream's value" change, and safe on this node map. |
+| four-PF netplan, `site/fabric/*` | **unchanged** — the fabric is physical and this lane's 2-PF subset rides on it. |
+| H1/H2/H3 host units | **still outside this repo** (see the host table above). Bringing them into `site/fabric/scripts/node/host/` remains the top standing risk — it is P7 of the reorg plan. |
 
-Two caveats before archiving:
+Two caveats, updated:
 
-1. **Nothing here reads a sibling recipe** (that is the repo's design rule), so archiving is
-   safe mechanically — but `model-name-proxy` is a deliberate repo-root exception and is
-   currently the only thing serving `spark-llm`. Archiving the lanes without archiving the
-   proxy leaves a pointless hop; archiving the proxy is a client-visible change.
-2. **The thermal units do not live in this repo.** `cpu-clocks.service` and
+1. **The proxy question is settled, not resolved.** Keeping it means the "pointless hop"
+   argument is off the table until clients are reconfigured in one coordinated change — but the
+   proxy's `.env` is now the single point where the two served names can drift, so it is the
+   first thing to check after any name change.
+2. **The thermal units still do not live in this repo.** `cpu-clocks.service` and
    `nvidia-gpu-clocks.service` were installed by a separate `ansible-sparks` session, are
-   `enabled` but have **never survived a reboot** (uptime 4 weeks 1 day), and a reimaged node
-   loses them silently. If this becomes the only lane, bring their source into this recipe —
-   otherwise the best-evidenced thermal change we have is one reimage away from gone.
+   `enabled`, and were applied live on 2026-11-27; uptime was 4 weeks 1 day at the reorg time,
+   so **neither has been exercised across a reboot**, and a reimaged node loses them silently.
+   `cpu-clocks` is the only one of the three with a measured win, so losing it is the expensive
+   case.
 
 ## Cluster map
 
@@ -204,7 +238,8 @@ Both run **on the head node**, from this recipe's directory in the nodes' checko
 ```
 
 `bin/start.sh` refuses while anything else serves (`bin/guard.sh`, fail-closed; it knows all
-four lanes' container names). `bin/stop.sh` captures `docker logs spark-ds41f` from **every**
+four lanes' container patterns, the three archived ones included — that is how it catches a
+stale container from a retired lane). `bin/stop.sh` captures `docker logs spark-ds41f` from **every**
 node into `logs/` *before* removing the containers — this lane keeps its only log there.
 
 `cluster start` defragments memory, arms a startup memory guard (5 GiB / 0.25 s), launches
@@ -228,11 +263,12 @@ in all four logs, and one ~993K-token prefill. The `dev` branch's `research.md` 
 | symptom | cause / fix |
 |---|---|
 | `cluster start` refuses: "no release benchmark qualifies this shape" | expected — this lane is `--unqualified-shape` until our own run is promoted (`site/lane.env` `SHAPE_UNQUALIFIED=1`) |
-| this lane starts beside a GLM lane | upstream's own interlock only knows `spark-ds41f`/`^dsv41-`. The refusal is **this recipe's** `bin/guard.sh`; never run `upstream/bin/spark` by hand |
+| this lane starts beside another lane, or a retired one | upstream's own interlock only knows `spark-ds41f`/`^dsv41-`. The refusal is **this recipe's** `bin/guard.sh` (it still knows the archived lanes' container patterns); never run `upstream/bin/spark` by hand |
 | `cluster sync` says "the deployed commit does not carry it" | the `profile_committed()` site patch was lost in a re-vendor — see `VENDORED-AT.md` |
 | `doctor` says "tracked secret-like path" | the node map was renamed to `*.local.json`; it must stay `config/nodes-ring4.json` |
 | `build prepare` reports a missing patch | a re-vendor dropped part of the closure — regenerate with the closure script, never hand-copy |
 | NCCL "invalid usage" right after start | a routed PF lost or gained an IPv4 RoCE v2 GID — run `site/gate-gid-slot.sh` |
+| engine dies: `kernel prompt_ids input mapping shape[0] violates packed ABI constraint` | upstream #1356 (open): a short prompt-logprobs request beside live decodes. Keep `prompt_logprobs`, and `echo`+`logprobs`, off this endpoint until upstream fixes it; run the #1337 parity probe only on a drained ring |
 | image build refuses | needs ≥64 GiB MemAvailable and no `spark-ds41f`/`^dsv41-` container: stop the lane first |
 | boot log says the engine found a *different* container | `cluster start` refuses to replace an engine from another profile; that is correct — use that profile's own stop |
 

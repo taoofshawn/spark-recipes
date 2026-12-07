@@ -53,7 +53,7 @@
     ]
   },
   "host": {
-    "home": "/home/sdrew",
+    "home": "$HOME",
     "memguard_gib": 3,
     "memguard_interval_seconds": 2,
     "startup_memguard_gib": 5,

@@ -1,75 +1,93 @@
 # deepseek-v41-flash-christopherowen — operations README
 
-DeepSeek-V4.1-Flash **1017 release**
-([`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
-@ `1bae0e10`, MIT) served on the **4-node switchless ConnectX-7 ring** by
-[`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) — vLLM
-(TP4) + sparknet one-shot ring collectives + the TileLang kernel family. Stock weights, zero
-weight modification, no separate drafter (DSpark/Engram live inside the checkpoint).
+This recipe serves **DeepSeek-V4.1-Flash, 1017 release**
+([`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017),
+pinned at snapshot `1bae0e10`, MIT licence) on this cluster's **four-node switchless ring**, using
+[`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f): vLLM across four
+GPUs (tensor-parallel size 4), sparknet's one-shot ring collectives for inter-node traffic, and
+the TileLang kernel family. The weights are stock — nothing is quantised, merged or otherwise
+modified by us — and there is no separate draft model: the speculative-decoding machinery
+(DSpark) and the Engram tables ship inside the checkpoint.
 
-This is the **only active lane** in this repo. The 2026-12-06 reorg archived the other three 4x
-lanes — including `deepseek-v41-flash-tp4-switchless` (SGLang/knapcio), which this recipe once
-shared the served name with — under `.archived/2026-12-archive/` on `dev`. Nothing here reads
-them. `model-name-proxy` stays on purpose (owner decision, 2026-12-06): clients keep calling
-`spark-llm`, and the backend keeps answering `deepseek-v41-flash` (see R4 / setting 10).
+This is the **only active lane** in this repo. The December 2026 reorg archived the other three
+four-node lanes — including the SGLang/knapcio DeepSeek-V4.1-Flash lane this recipe once shared
+a served name with — under `.archived/2026-12-archive/` on the `dev` branch. Nothing in this
+recipe reads them. The `model-name-proxy` container stays on purpose (owner decision,
+2026-12-06): clients keep calling the stable name `spark-llm`, and the backend keeps answering
+`deepseek-v41-flash` (see R4 and setting 10 in the divergence table).
+
+## Reading this document
+
+| term | what it means here |
+|---|---|
+| **recipe** / **lane** | This directory. Everything needed to serve one model on this four-node cluster: a pinned copy of upstream's code, a launcher/stopper/guard, the network facts, the host checks and these docs. |
+| **upstream** | `christopherowen/spark-ds41f`, the open-source project this recipe builds on. |
+| **the pin** | The exact upstream release we deploy from: tag `spark-ds41f-1126`, commit `890f8654`. We never track upstream's `main`; moving the pin is a deliberate, tested change called a **re-vendor**. |
+| **vendored tree** | Our copy of that release, checked into this repository under `upstream/`, with this site's small layer of changes on top. |
+| **shape** | A named serving profile: context length, how many requests may run at once, batch size, KV-cache size, kernel page size and the flags that follow from them. `tp4-ring` (upstream's qualified profile) and `tp4-ring-4k` (ours) are shapes. |
+| **site layer** | Everything this site adds to upstream's release: the node map, `config/site.json`, four small patches to upstream's tooling, and the S1 sparknet patch. |
+| **host** vs **engine** | The *host* is the four machines' operating system, kernel, network configuration and clock settings. The *engine* is the model-server processes inside the container. A change to one is not a change to the other. |
+| **rank**, **head**, **worker** | The four machines are ranks 0–3. Rank 0, the *head*, runs the API server and is where every command in this document runs; ranks 1–3 are *workers*. |
+| **container** | One Docker container per machine, all named `spark-ds41f` (not one per rank). Stopping the lane removes them. |
+
+## The lane at a glance
 
 | | |
 |---|---|
-| upstream pin | **`spark-ds41f-1126`** → commit `890f8654` (`VENDORED-AT.md`) |
-| vendored | in-repo under `upstream/` (closure-only tree; 1,486 tracked files after the site layer — 1,482 from the 1126 closure + 4 site files) |
-| image | `spark-ds41f:1126`, built locally by `upstream/bin/spark build image` |
-| shape | `tp4-ring-4k` — 1M ctx / 16 seqs / 8,192 batched / KV 10.5 GiB, stock 4 KiB kernel |
+| upstream pin | **`spark-ds41f-1126`** → commit `890f8654` (details in `upstream/VENDORED-AT.md`) |
+| vendored tree | `upstream/` — the upstream release's build closure, 1,486 tracked files after the site layer (1,482 from the release + 4 site files) |
+| image | `spark-ds41f:1126`, built locally on a node with `upstream/bin/spark build image` (not pulled from a registry) |
+| shape | `tp4-ring-4k` — 1M-token context, 16 concurrent requests, 8,192-token batches, 10.5 GiB KV cache per rank, stock 4 KiB-page kernel |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
-| endpoint | `http://10.69.43.170:8000/v1`, model `deepseek-v41-flash` |
-| container | **one name on every node: `spark-ds41f`** (not per-rank) |
+| endpoint, direct | `http://10.69.43.170:8000/v1`, model `deepseek-v41-flash` |
+| endpoint, stable name | `http://10.69.43.170:4000/v1`, model `spark-llm` — the `model-name-proxy` forwards to `:8000` |
+| container | one name on every node: `spark-ds41f` |
 
-## This lane is not the qualified upstream shape
+## This lane serves a 4 KiB-page shape, not upstream's qualified one
 
-Upstream's promoted four-node shape is `tp4-ring` (32 seqs / 16.5 GiB KV / 64 KiB kernel +
-memory saver). This site runs the **externally reported** 4 KiB variant that
-`docs/setup.md` records for our exact host (`6.17.0-1032-nvidia`, Secure Boot on, no memory
-saver): 16 seqs, 8,192 batched, 10.5 GiB KV. Consequence: **no release benchmark qualifies
-it**, so `cluster start` needs `--unqualified-shape` until our own run is promoted (that flag
-is baked into `bin/start.sh` via `site/lane.env`). See the `dev` branch's `research.md` D5.
+Upstream benchmarks and qualifies a four-node shape called `tp4-ring`: 32 concurrent requests, a
+16.5 GiB KV cache, and a kernel built with **64 KiB memory pages** plus a small out-of-tree kernel
+module (the "memory saver") that frees about **1.8 GiB per node**.
 
-**Why 4 KiB and not the 64 KiB kernel — and it is not for sibling compatibility.** Each recipe
-in this repo says which kernel and page size *it* requires; nothing is shared. Two independent
-reasons keep us on 4 KiB:
+This lane serves `tp4-ring-4k` instead: 16 concurrent requests, 8,192-token batches, a 10.5 GiB
+KV cache, and the **stock kernel with 4 KiB pages** and no extra module. That is not an
+invention — it is the variant upstream's own `docs/setup.md` documents for hosts exactly like
+this one (kernel `6.17.0-1032-nvidia`, Secure Boot on, no memory saver).
 
-1. **The host baseline is a repo-wide, measured pin.** `6.17.0-1032-nvidia` was chosen because
-   the 7.x line breaks switchless-ring NCCL/RoCE (`ibv_reg_mr_iova2` ENOMEM → OOM deadlock,
-   forum 383023 / 381911). The kernel packages are `apt-mark hold`-ed on all four nodes, and
-   the host is the same one any future recipe here would run on. Upstream's *qualified* `tp4-ring` wants
-   `7.0.0-1019-nvidia-64k` **plus** the out-of-tree `dgx-spark-memory-saver` DKMS module — i.e.
-   a different kernel line than this cluster runs.
-2. **Our 4 KiB shape is upstream's own documented fallback**, not an invention. `docs/setup.md`
-   calls it "the shortest path to a running service: it needs no kernel change and no
-   out-of-tree module", and records an external site on **exactly our kernel** (`6.17.0-1032`,
-   Secure Boot, no saver) holding 18–21 GiB free per node through a 993K prefill. Upstream also
-   ships `tp3-triangle-4k` as a first-class 4 KiB shape. The cost is stated: 64 KiB + saver
-   recovers ~1.8 GiB per node, which is what pays for 32 seats / 16.5 GiB KV.
+Because upstream has not benchmarked this shape, `cluster start` refuses to launch it unless it
+is told the shape is unqualified. This recipe passes `--unqualified-shape` (baked into
+`bin/start.sh` through `site/lane.env`); the flag disappears once this site promotes its own
+benchmark run into upstream's suite list.
 
-A 64 KiB kernel *is* available for our line (`linux-image-6.17.0-1032-nvidia-64k` =
-`6.17.0-1032.32` in `noble-updates`), so this is a choice, not a constraint — but the memory
-saver is pinned to the `7.0.0-1019-nvidia-64k` candidate, so adopting the qualified shape means
-**both** a kernel-line change and an out-of-tree DKMS module on a host that is currently
-serving. That is a separate, reboot-heavy piece of work with a measured claim attached, not a
-side effect of a re-vendor.
+### Why 4 KiB pages and not 64 KiB
+
+Two independent reasons, neither of which is about other recipes:
+
+1. **Our hosts are pinned to the 6.17 kernel line.** `6.17.0-1032-nvidia` is the kernel that
+   works on this ring: the 7.x line breaks switchless-ring NCCL/RoCE (a memory-registration
+   failure that escalates into an out-of-memory deadlock; see upstream forum threads 383023 and
+   381911), and the 7.0 line also reserves about **7.2 GiB more RAM at boot**. The kernel
+   packages are held with `apt-mark hold` on all four nodes so an unattended upgrade cannot move
+   them. Upstream's qualified shape wants `7.0.0-1019-nvidia-64k` **plus** the
+   `dgx-spark-memory-saver` kernel module, which is pinned to that same 7.0 line — a different
+   kernel line from the one this cluster runs.
+2. **The 4 KiB shape is upstream's documented fallback.** `docs/setup.md` calls it the shortest
+   path to a running service, because it needs no kernel change and no out-of-tree module, and
+   records an external site on exactly our kernel (Secure Boot, no memory saver) holding 18–21
+   GiB free per node through a ~993K-token prefill. Upstream also ships a first-class 4 KiB
+   shape of its own (`tp3-triangle-4k`). The price is stated: 64 KiB pages plus the memory saver
+   are what pay for 32 concurrent requests and the 16.5 GiB KV cache.
+
+A 64 KiB kernel **is** available for our line (`linux-image-6.17.0-1032-nvidia-64k`, version
+`6.17.0-1032.32` in `noble-updates`), so this is a choice rather than a constraint. But adopting
+upstream's qualified shape would mean changing the kernel line *and* adding an out-of-tree
+module on four hosts that are currently serving, then re-benchmarking — a separate,
+reboot-heavy project, not a side effect of a re-vendor.
 
 ## How this recipe differs from upstream
 
-**What is being compared.** "Upstream" here means `christopherowen/spark-ds41f` at the release
-tag we deploy from — `spark-ds41f-1126`, commit `890f8654` — not the project's current `main`.
-Our copy of that release lives in `upstream/` (the "vendored tree"), with this site's additions
-on top. This section compares our tree with the pinned tree, file by file, and then compares the
-values inside `config/cluster.json` one setting at a time.
-
-**Terms used throughout.** The *pin* is the release we deploy from — `spark-ds41f-1126` at commit
-`890f8654`; changing it is a "re-vendor". A *shape* is a named serving profile: context length,
-concurrent requests, batch size, KV-cache size, kernel page size and the flags that go with them,
-bundled under a name such as `tp4-ring` or `tp4-ring-4k`. The *site layer* is everything this site
-adds on top of upstream's release: a node map, a `site.json`, four small patches to upstream's own
-tooling, and the S1 sparknet patch.
+**Scope.** This section compares our tree with upstream at the pin (both defined above), file by
+file, and then compares the values inside `config/cluster.json` one setting at a time.
 
 **Result.** Of 1,486 files, **10 differ — six upstream files edited and four files added — and
 the other 1,476 are byte-identical.** Everything the engine actually runs (the vLLM patch series,
@@ -119,7 +137,7 @@ to upstream's code.
 | O2 | **Edited:** `spark_ds41f/config.py` — two `git` commands restricted to the current directory (`-- .`). | Before deploying, upstream runs `git status` and `git ls-files` across the whole repository to prove the checkout is clean. Our copy of upstream sits one level down inside `spark-recipes`, so an unrestricted check also sees `model-name-proxy/`, the root docs, the archived lanes and any stray file — and the deployment then refuses forever because the repository looks dirty. Restricting the commands to the vendored directory makes the check mean "this checkout is clean". | **Keep while the tree is vendored.** If we ever deploy from a standalone checkout (R1), the edit becomes unnecessary. |
 | O3 | **Edited:** `spark_ds41f/cluster.py` — the "does the deployed commit carry `config/*.json`?" check now looks inside `upstream/`. | `git show <commit>:config/cluster.json` resolves that path from the top of the repository, not from the current directory. Vendored one level down, upstream's check always answered "no", and the first `cluster sync` aborted with "the deployed commit does not carry it". Resolving the path under the checkout's own root fixes it. | **Keep.** Same cause as O2. |
 | O4 | **Added:** `config/site.json` — a two-line file naming the serving shape this site is cabled for (`tp4-ring-4k`). | This is the file where a site declares its cabling. Upstream `.gitignore`s it, expecting each operator to create it locally; our nodes deploy from a git checkout, so the file has to be committed (`git add -f`) or every node would fall back to upstream's default shape. | **Keep the file.** Upstream later added a way to put per-site *settings* in it as well (`set{}`), but that arrived after 1126 — see R2. |
-| S1 | **Added:** one extra patch in the sparknet build series (`0004`). When the network proxy thread has no work, it sleeps instead of polling. | sparknet's proxy thread normally spins in a tight loop waiting for the next collective, which burns CPU time and therefore power. The patch makes it wait on a GPU-written flag — a "doorbell" the engine rings when there is work — using two Arm instructions (`LDXR` reads the flag, `WFET` suspends the core until it changes). Measured: **19.6 W less at the wall for all four nodes together (−5.1 %) with no latency cost.** | **Keep.** The best-measured change we own. Worth offering upstream as a pull request; if they take it, this patch retires. |
+| S1 | **Added:** one extra patch in the sparknet build series (`0004`). When the network proxy thread has no work, it sleeps instead of polling. | sparknet's proxy thread normally spins in a tight loop waiting for the next collective, which burns CPU time and therefore power. The patch makes it wait on a GPU-written flag — a "doorbell" the engine rings when there is work — using two Arm instructions (`LDXR` reads the flag, `WFET` suspends the core until it changes). Measured: **−19.6 W at the wall for all four nodes together (−5.1 %) with no latency cost.** | **Keep.** The best-measured change we own. Worth offering upstream as a pull request; if they take it, this patch retires. |
 
 #### The remaining edited files (C1–C3)
 
@@ -158,148 +176,184 @@ to upstream's code.
 | R3 | `bin/guard.sh` contains the container-name patterns of all four lanes that have ever served here, including the three archived ones. | Only one lane can have the GPUs and port 8000 at a time. The guard's second job is catching a container left behind by a lane we retired; those names are how it recognises one. | **Declined at the reorg — keep the list.** Collapsing it to "is `spark-ds41f` running" would be a separate change with its own verification, and it would let a forgotten container half-launch this lane. |
 | R4 | `model-name-proxy` is a small nginx container that presents one stable client-facing model name (`spark-llm`) and forwards to whatever the lane serves (`deepseek-v41-flash`). | It exists so client configuration does not change when the engine or the served name does. | **Keep** (owner decision 2026-12-06). The audit's "archive it — there is only one lane left" was declined: the stable name is a client contract independent of lane count, and removing it is a coordinated client change, not a reorg side effect. The risk stands: `BACKEND_MODEL` must match setting 10, and a stale value 404s every completion — check `model-name-proxy/.env` after any served-name change. |
 
-### Upstream recheck — 2026-12-06
+## What has changed upstream since the audit (2026-12-06)
 
-The pin is still the right one. What changed upstream since the 2026-12-02 audit:
+The pin is still the right one. Nothing upstream has merged since the 2026-12-02 audit changes
+what this lane builds or serves:
 
-| | |
+| question | answer |
 |---|---|
-| latest promoted release | **still `spark-ds41f-1126`** (2026-11-26). No newer `spark-ds41f-*` tag or release; `candidate-54` / `candidate-73` are older pre-releases. |
-| `main` drift | tip `4cc0b8c8`, **49 commits past the pin**, 10 of them since the audit's `18fd762c`. Of those, the only build/serve input touched is `config/release-tests.json` (+1 line) — no `cluster.json`, lock, release lock, `docker/` or `requirements/` change, so **same image and same serve args**. |
-| composition | host tooling and docs only: fan-control installer + driver-refusal handling (now follows `host.fan_control`, #1355/#1358), `configure-time-sync` and a hardware-clock warning in `doctor` (#1364), `sync_node_map --hostname` (#1344), onboarding/GLP warning lines, and new `TODO.md` levers. |
-| next release | **imminent** — upstream said benching started 2026-12-01 and a release follows (forum [p235](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/235)); `candidate-78` qualification is in flight ([#1360](https://github.com/christopherowen/spark-ds41f/pull/1360), forum [p251](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/251)). **Do not re-vendor to `main` now** — re-pin when the tag ships. |
-| 4 KiB pool PR | [#1348](https://github.com/christopherowen/spark-ds41f/pull/1348) is **closed, not merged**. Nothing upstream replaces `expandable_segments` on 4 KiB pages, so setting 7 stays exactly as it is. |
-| site-layer knobs | `config/site.json` `set{}` is how upstream ships per-site settings on `main` (`50aa26a`, **post-1126**; e.g. the next release's `VLLM_DS41_CED_REPLAY_WINDOW=2560` CED fix, forum [p248](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/248)). It is **not in 1126**, so R2 waits for the re-vendor. |
-| model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` gained one commit after our pinned `1bae0e10` snapshot: `08c8657f` "Add chat template" (2026-11-10). Upstream's 1126 is also on `1bae0e10`, and this lane serves through vLLM's own `deepseek_v41` renderer, so there is nothing to do — but re-pin the revision if a future re-vendor switches to the hub chat template. |
-| **engine deaths (XID 43)** | [#1036](https://github.com/christopherowen/spark-ds41f/issues/1036) is **still open** and now has six external sites. The 2026-12-01 / 12-05 reports are on **1126** — both on 4 KiB pages and on the qualified 64 KiB shape — under light cached text plus one tool-heavy agent request (~117 k prompt tokens). The newest data rules out the Engram row wait (a 21 s hole with the reader healthy); the suspects are a sparknet proxy stall or a real GPU fault, and upstream cannot tell them apart yet. This lane has not seen it in ~2 weeks of serving 1120, so it is a risk to plan for at the 1126 cut-over (keep `bin/stop.sh`'s log capture — the engine log dies with the container), not a reason to stay put. |
-| **new engine risk** | [#1356](https://github.com/christopherowen/spark-ds41f/issues/1356) **open**: a short prompt-logprobs request beside live decodes kills the engine (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`). Reported on 1120; 1126 is probably affected (`prompt_logprob.py` is unchanged). Until upstream fixes it, keep `prompt_logprobs`, and `echo` + `logprobs`, off this endpoint, and run the [#1337](https://github.com/christopherowen/spark-ds41f/pull/1337) parity probe only on a drained ring. This matters here because an endpoint probe or a bench harness is exactly the kind of client that sends those fields. |
+| Is there a newer release? | No. `spark-ds41f-1126` (2026-11-26) is still the newest tagged release; `candidate-54` and `candidate-73` are older pre-releases. |
+| How far has upstream's `main` moved? | 49 commits past the pin (tip `4cc0b8c8`), 10 of them since the audit (`18fd762c`). They are host tooling, docs, tests and TODO notes; the only build input touched is the release-test list (+1 line). The engine configuration, the image and the serve arguments are unchanged, so there is nothing to rebuild. |
+| What is in those commits? | Fan-control installer fixes (it now respects a site that runs without fans, #1355/#1358), `configure-time-sync` and a hardware-clock warning in `doctor --live` (#1364), `sync_node_map --hostname` (#1344), onboarding and GLP warning lines, and new levers in `TODO.md`. |
+| Is another release coming? | Yes, soon: upstream said on 2026-12-02 that benching for the next release had started and a release would follow ([forum p235](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/235)), and `candidate-78` qualification is in flight ([#1360](https://github.com/christopherowen/spark-ds41f/pull/1360), [forum p251](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/251)). Do not re-vendor to `main`; wait for the tag and re-pin against it. |
+| Did the 4 KiB memory work land? | No. PR [#1348](https://github.com/christopherowen/spark-ds41f/pull/1348) — a contiguous GPU memory pool for 4 KiB-page kernels — is **closed, unmerged**. Nothing upstream replaces our allocator setting, so setting 7 of the divergence table stays exactly as it is. |
+| Is there anything new for the site layer? | Upstream now has `config/site.json` `set{}`, a section for per-site settings that needs no commit — the next release's CED replay fix is set that way ([forum p248](https://forums.developer.nvidia.com/t/new-deepseek-4-1-flash-recipe/384438/248)). It arrived after 1126 (commit `50aa26a`) and is not in the pin, so the switch (R2 in the divergence table) waits for the next re-vendor. |
+| Did the model checkpoint change? | One commit after our pinned snapshot: `08c8657f` "Add chat template" (2026-11-10). Upstream's 1126 is also on our snapshot `1bae0e10`, and this lane uses vLLM's own `deepseek_v41` renderer, so nothing changes. Re-pin the revision only if a future re-vendor starts using the hub's chat template. |
+| Are there new engine risks? | Yes, two open upstream issues, described below. |
 
-### Host-level changes that are NOT in this repo
+**XID 43 engine deaths ([#1036](https://github.com/christopherowen/spark-ds41f/issues/1036)).**
+XID 43 is the NVIDIA driver reporting an illegal or unspecified GPU launch; the whole engine dies
+with it. Six external sites now report it, including 1126 on both 4 KiB pages and the qualified
+64 KiB shape. The newest data shows a 21-second gap in which the engine produced no steps, and it
+rules out the Engram row wait — what remains is either a sparknet proxy stall or a real GPU
+fault, which upstream cannot yet tell apart. This lane has not seen it in about two weeks of
+serving 1120. It is a risk to plan for at the 1126 cut-over, not a reason to stay on 1120:
+`bin/stop.sh` captures the four logs before removing containers, because the engine log exists
+nowhere else.
 
-Both the thermal and the IOMMU work is owned by a separate `ansible-sparks` repo, **not tracked
-here**, and a reimaged node loses it. It is the "thermal/scheduling" work referred to in the
-`dev` branch's `research.md`.
+**Prompt-logprobs crash ([#1356](https://github.com/christopherowen/spark-ds41f/issues/1356)).**
+A short request that asks for prompt log-probabilities (`echo` plus `logprobs`) arriving beside
+live decoding kills the engine with a packed-ABI shape mismatch. It is filed, not fixed, and 1126
+shares the code path. Until it is fixed, keep `prompt_logprobs`, and `echo` + `logprobs`, off
+this endpoint, and run the [#1337](https://github.com/christopherowen/spark-ds41f/pull/1337)
+parity probe — whose control request sends `prompt_logprobs: 0` — only with the lane idle.
 
-| # | change | what it does | measured | recommendation |
+## Host settings that live outside this repo
+
+Three settings are applied to the machines themselves by a separate `ansible-sparks` repository.
+They are not in this repo, so a reimaged node loses them. They are the "thermal/scheduling" work
+referred to in `research.md` on `dev`.
+
+| # | setting | what it does | measured | recommendation |
 |---|---|---|---|---|
-| H1 | `cpu-clocks.service` | Cortex-X925 P-cores (`cpu5-9,15-19`) → `auto_select=0`, governor `performance`, ceiling **3.0 GHz** (from 3.9), E-cores untouched. `ExecStop` restores 3.9 GHz. | **Strong.** With a 3.0 GHz cap: TEB 91/88 vs 91/90 (parity), **energy 38.5/53.2 vs 41.9/60.6 Wh**, **peak temp 67.5/65.1 & 71.9/63.7 °C vs 84.2/78.5 & 89.7/78.0**. Wall time equal or better at TP2. | **KEEP — and move the unit source into this repo.** It is the single best-evidenced thermal change we have (−16.7 °C peak, −11 % energy, no throughput cost). But its source of truth is outside version control; make `site/fabric/scripts/node/host/` own it so a reimage does not silently lose it. |
-| H2 | `nvidia-gpu-clocks.service` | `nvidia-smi -pm 1` + `-lgc 250,2000`; GPU core clock locked at 2.0 GHz max | only that the cap is applied; no A/B of 2000 vs stock 3003 MHz in our records | **KEEP for now, but mark unproven.** It costs up to a third of GPU boost headroom with no measurement behind it. Either A/B it or drop to a narrower range. `ExecStop` already restores via `-rgc`. |
-| H3 | `iommu.passthrough=1` (GRUB drop-in `zz-tp4-perf.cfg`, lexical `zz-` so it wins the last-occurrence rule) | SMMU **identity** mode for the ConnectX-7 DMA path | **verified applied**: the cmdline carries both `=0` (vendor) and `=1` (ours) and the kernel honours the last, so the CX7 PFs report `identity` in `iommu_group/type`. Throughput benefit remains an **unmeasured hypothesis** (no receipt in the `dev` branch's `research.md`). | **KEEP, but measure it.** It is provably active and it is the only reason the CX7 path skips SMMU translation; what is unproven is whether that is worth anything. One A/B (boot `=0`, bench, boot `=1`, bench) closes it. Keep `tp4-iommu.sh --status` in preflight so a reimage cannot silently drop it. |
+| H1 | `cpu-clocks.service` | Caps the ten fast CPU cores (`cpu5-9,15-19`) at 3.0 GHz instead of 3.9 GHz (`auto_select=0`, governor `performance`, so they do not idle down either); the efficiency cores are untouched. Stopping the service restores 3.9 GHz. | Strong. At two-way tensor parallelism the cap kept throughput level (its TEB metric 91/88 vs 91/90) while peak temperatures fell from 84.2/78.5 and 89.7/78.0 °C to 67.5/65.1 and 71.9/63.7 °C, and energy per run fell from 41.9/60.6 Wh to 38.5/53.2 Wh. | **Keep, and move the unit file into this repo.** It is the best-evidenced thermal change we have (−16.7 °C peak, −11 % energy, no throughput cost), but its source lives outside version control. `site/fabric/scripts/node/host/` should own it so a reimage cannot silently lose it. |
+| H2 | `nvidia-gpu-clocks.service` | Enables GPU persistence mode and locks the GPU core clock to a 2.0 GHz maximum (`nvidia-smi -pm 1`, `-lgc 250,2000`; stock boost is about 3.0 GHz). | Only that the setting is applied. There is no A/B against stock, so the cost is unknown — it may be giving away up to a third of the GPU's boost headroom. | **Keep for now, but treat it as unproven.** Either A/B it against stock or narrow the range. Stopping the service restores the stock clock (`-rgc`). |
+| H3 | `iommu.passthrough=1` | Tells the kernel to use identity mapping (no address translation) for the ConnectX-7 NICs' direct memory access. Installed as a GRUB drop-in named `zz-tp4-perf.cfg`: the `zz-` prefix makes it sort after the vendor's `iommu.cfg`, and the kernel honours the last `iommu.passthrough=` it sees on the command line. | Applied and verified: the command line carries both `=0` (the vendor's) and `=1` (ours), and the ConnectX-7 devices report `identity` in `iommu_group/type`. The throughput benefit has never been measured. | **Keep, and measure it.** It is provably active and it removes a translation layer from the fabric path; whether that is worth anything is the open question. One A/B (boot `=0`, bench, boot `=1`, bench) closes it. Keep `tp4-iommu.sh --status` in the preflight so a reimage cannot drop it silently. |
 
-**Boot-survival status:** `cpu-clocks` and `nvidia-gpu-clocks` are both `enabled` and were
-applied live on 2026-11-27; uptime is **4 weeks 1 day**, so **neither has survived a reboot
-in practice** and neither is in version control. That is the top standing risk in this list.
+**Boot survival:** `cpu-clocks` and `nvidia-gpu-clocks` are both `enabled` and were applied live
+on 2026-11-27. Uptime is 4 weeks 1 day, so **neither has actually survived a reboot**, and
+neither is in version control. That is the top standing risk in this list.
 
-### Three corrections to earlier claims in this repo
+## Three earlier claims that were wrong
 
-- **Start order is not ours.** The `dev` branch's `research.md` and this README said "ranks 3→2→1→0". Upstream's
-  `deployment_order()` returns workers sorted **ascending by rank** (1, 2, 3) then the head, and
-  launches the last one alone — i.e. parallel workers then rank 0. We do not override it. The
-  docs were wrong, not the code.
-- **`iommu.passthrough=1` is active, not ambiguous.** An earlier draft of this table read the
-  cmdline's two `iommu.passthrough=` entries as a conflict. The kernel honours the last
-  occurrence and GRUB sources `zz-tp4-perf.cfg` after the vendor `iommu.cfg`, so the CX7 PFs
-  report `identity`. What remains unproven is the *benefit*, not the state.
-- **The 7.x kernel is a two-reason pin.** The earlier note cited only ring-NCCL breakage
-  (forum 383023). The 7.0 line also costs **−7.2 GiB RAM at boot** (kernel reserved 8.01 →
-  15.33 GiB, thread 383222). Both hold, and together they make the 4 KiB decision firmer, not
-  weaker.
+- **Start order is not ours.** This README and `research.md` used to say "ranks 3 → 2 → 1 → 0".
+  Upstream's `deployment_order()` sorts workers by ascending rank (1, 2, 3) and puts the head
+  last, so `cluster start` launches workers 1–3 in parallel and then rank 0 alone. We never
+  overrode it; the documentation was wrong, not the code.
+- **`iommu.passthrough=1` is active, not ambiguous.** An earlier draft read the two
+  `iommu.passthrough=` entries on the kernel command line as a conflict. The kernel honours the
+  last one, and GRUB loads `zz-tp4-perf.cfg` after the vendor's `iommu.cfg`, so the ConnectX-7
+  devices really do report `identity`. What is unproven is the *benefit*, not the state.
+- **The 7.x kernel pin has two reasons.** The earlier note cited only ring-NCCL breakage (forum
+  383023). The 7.0 line also reserves about **7.2 GiB more RAM at boot** (kernel reserved
+  8.01 → 15.33 GiB, forum thread 383222). Both hold, and together they make the 4 KiB decision
+  firmer rather than weaker.
 
-### This is the only lane now (reorg done 2026-12-06)
+## The branch reorg (2026-12-06) and what it settled
 
-The other three lanes are archived under `.archived/2026-12-archive/` on `dev`, and `main` is a
-filtered export of `dev` (recipe + vendored tree + `site/fabric` + the proxy). What that decided:
+The other three lanes are archived under `.archived/2026-12-archive/` on `dev`, and `main` is now
+a filtered export of `dev`: a promotion copies only the prod whitelist — the recipe, its vendored
+tree, `bin/`, `site/fabric/`, three single site files, the proxy, the two root docs and
+`.gitignore`. What that decided:
 
-| divergence | outcome after the reorg |
+| item from the divergence table | outcome |
 |---|---|
-| O2, O3 (git scoping, `profile_committed`) | **kept** — still required while the tree is vendored. Their reason narrows from "four lanes share one repo" to "this tree is a subdirectory", which is still true: the top level of `spark-recipes` is not this tree. |
-| `config/site.json` committed (O4/R2) | **kept as is**; the `set{}` switch is blocked at this pin (post-1126) and rides the next re-vendor. |
-| `bin/guard.sh` four-lane table (R3) | **kept deliberately** — it detects a stale container from a retired lane. |
-| `model-name-proxy` (R4) | **kept** (owner decision 2026-12-06): clients stay on `spark-llm`. |
-| served name `deepseek-v41-flash` (setting 10) | **kept** — it follows the proxy's `BACKEND_MODEL`. |
-| `host.home` `/home/sdrew` (setting 1) | **reverted 2026-12-06** — `$HOME` now, `doctor` OK and `render` byte-identical. |
-| four-PF netplan, `site/fabric/*` | **unchanged** — the fabric is physical and this lane's 2-PF subset rides on it. |
-| H1/H2/H3 host units | **still outside this repo** (see the host table above). Bringing them into `site/fabric/scripts/node/host/` remains the top standing risk — it is P7 of the reorg plan. |
+| O2, O3 (git scoping and the deployed-commit check) | **kept** — still needed while the tree is vendored. Their reason narrows from "four lanes share one repository" to "this tree is a subdirectory", which is still true. |
+| `config/site.json` committed (O4/R2) | **kept as is**; the `set{}` switch is blocked at this pin and rides the next re-vendor. |
+| `bin/guard.sh`'s list of four container patterns (R3) | **kept deliberately** — it is how the guard spots a stale container from a retired lane. |
+| `model-name-proxy` (R4) | **kept** (owner decision): clients stay on `spark-llm`. |
+| served name `deepseek-v41-flash` (setting 10) | **kept** — it follows the proxy's backend name. |
+| `host.home` (setting 1) | **reverted 2026-12-06** — now `$HOME`; `doctor` passes and the rendered launch is byte-identical. |
+| the four-port netplan and `site/fabric/*` | **unchanged** — the fabric is physical; this lane's two-port subset rides on it. |
+| H1/H2/H3 host settings | **still outside this repo.** Bringing them into `site/fabric/scripts/node/host/` remains the top standing risk (P7 of the reorg plan). |
 
-Two caveats, updated:
+Two things still to remember:
 
-1. **The proxy question is settled, not resolved.** Keeping it means the "pointless hop"
-   argument is off the table until clients are reconfigured in one coordinated change — but the
-   proxy's `.env` is now the single point where the two served names can drift, so it is the
-   first thing to check after any name change.
-2. **The thermal units still do not live in this repo.** `cpu-clocks.service` and
-   `nvidia-gpu-clocks.service` were installed by a separate `ansible-sparks` session, are
-   `enabled`, and were applied live on 2026-11-27; uptime was 4 weeks 1 day at the reorg time,
-   so **neither has been exercised across a reboot**, and a reimaged node loses them silently.
-   `cpu-clocks` is the only one of the three with a measured win, so losing it is the expensive
-   case.
+1. **The proxy question is settled, not resolved.** Keeping the proxy means the "pointless hop"
+   argument is parked until clients are reconfigured in one coordinated change — but the proxy's
+   `.env` is now the single place the two served names can drift, so check it first after any
+   name change.
+2. **The thermal settings still do not live in this repo.** They were installed by a separate
+   `ansible-sparks` session, are `enabled`, and were applied live on 2026-11-27; neither has been
+   exercised across a reboot, and a reimaged node loses them silently. `cpu-clocks` is the only
+   one with a measured win, so losing it is the expensive case.
 
-## Cluster map
+## The cluster
 
-| rank | node | mgmt IP | role |
+| rank | node | management IP | role |
 |---|---|---|---|
-| 0 | `spark-0f0b` | 10.69.43.170 | head — API `:8000`, `cluster start` runs here |
+| 0 | `spark-0f0b` | 10.69.43.170 | head — runs the API server and every command in this document |
 | 1 | `spark-6d14` | 10.69.43.171 | worker |
 | 2 | `spark-6d90` | 10.69.43.172 | worker |
 | 3 | `spark-6d24` | 10.69.43.173 | worker |
 
-Ring fabric: the shared four-PF netplan (10.10.1.x–10.10.4.x + P2 views), MTU 9000. **This
-lane advertises two of the four addressed PFs** (`rocep1s0f0`, `rocep1s0f1`) — one HCA per
-neighbour, which is what sparknet's ring4 map allows. The host keeps all four (shared netplan;
-`site/fabric/preflight.sh` still verifies the four-PF contract).
+The four nodes are cabled in a ring (0→1→2→3→0) with QSFP56 cables; there is no switch. Each
+cable presents two PCIe "views" (physical functions) per host, so the committed netplan on every
+node addresses four ConnectX-7 ports, with jumbo frames (MTU 9000). **This lane uses two of those
+four ports** (`rocep1s0f0`, `rocep1s0f1`), one per neighbour, because sparknet's four-node ring
+profile expects a single path per neighbour. The host keeps all four ports configured, and the
+preflight still verifies that contract.
 
-## Start / stop
+## Starting and stopping
 
-Both run **on the head node**, from this recipe's directory in the nodes' checkout
+All commands run **on the head node**, from this recipe's directory in the nodes' checkout
 (`~/code/spark-recipes/deepseek-v41-flash-christopherowen`).
 
 ```bash
-./bin/start.sh --dry-run     # guard + site-drift assertion + the exact command
-./bin/start.sh               # guard, then cluster start --apply --replace --unqualified-shape
-./bin/stop.sh                # capture 4 logs -> cluster stop --remove --apply --parallel -> verify
+./bin/start.sh --dry-run     # checks only: prints the exact command it would run
+./bin/start.sh               # guard, then launch and wait for readiness
+./bin/stop.sh                # save logs, stop, remove the containers, verify they are gone
 ```
 
-`bin/start.sh` refuses while anything else serves (`bin/guard.sh`, fail-closed; it knows all
-four lanes' container patterns, the three archived ones included — that is how it catches a
-stale container from a retired lane). `bin/stop.sh` captures `docker logs spark-ds41f` from **every**
-node into `logs/` *before* removing the containers — this lane keeps its only log there.
+**`./bin/start.sh`** first runs `bin/guard.sh`, which asks each node whether anything else is
+already serving. If any container is running — including one left behind by a retired lane — or
+port 8000 is taken, it refuses. If a node cannot be reached it also refuses, the fail-closed
+default, unless you pass `--allow-unreachable`. It then checks that `site/lane.env` and the
+vendored `config/cluster.json` agree on pin, image, shape, container name and deployment branch,
+and finally runs upstream's launcher with `--apply --replace --unqualified-shape`: `--apply`
+means "do it", `--replace` replaces an existing container, and `--unqualified-shape`
+acknowledges that no upstream benchmark covers this shape.
 
-`cluster start` defragments memory, arms a startup memory guard (5 GiB / 0.25 s), launches
-**workers 1, 2, 3 in parallel, then rank 0 alone** (upstream's `deployment_order()`: workers
-ascending by rank, head last), waits for `/v1/models` (timeout 3600 s), then swaps in the steady guard
-(3 GiB / 2 s). The guards are systemd units: `spark-ds41f-memguard.service` per node.
+**`./bin/stop.sh`** saves each node's engine log into `logs/` **before** stopping, then stops the
+lane and **removes** the four containers — a stopped container would block the next start, and
+leaving one behind would make "delete this recipe at any time" false in practice.
+`--keep-containers` skips the removal when you need to inspect a stopped container.
 
-## Gates (before any measurement)
+Upstream's `cluster start` does the rest: it compacts host memory, arms a startup guard that
+aborts the launch if free memory drops below **5 GiB** (sampled every 0.25 s), starts workers 1,
+2 and 3 in parallel and then rank 0 alone, waits up to **3,600 s** for `/v1/models`, then swaps
+in a steady guard that protects **3 GiB** sampled every 2 s. The guards are systemd units named
+`spark-ds41f-memguard.service` on each node.
+
+## Checks before any measurement
 
 ```bash
-site/gate-gid-slot.sh          # every routed PF carries exactly ONE IPv4 RoCE v2 GID
-site/fabric/preflight.sh       # host fabric contract (read-only; safe while serving)
+site/gate-gid-slot.sh          # each ring port must carry exactly one IPv4 RoCE v2 address (GID)
+site/fabric/preflight.sh       # read-only host checks; safe to run while the lane is serving
 ```
 
-Then, after `/v1/models` is 200: identity (`deepseek-v41-flash`, ctx 1,048,576), a chat
-round-trip, a forced tool call with thinking on, an emoji/CJK corruption probe, 0 `NCCL WARN`
-in all four logs, and one ~993K-token prefill. The `dev` branch's `research.md` holds the measured receipts.
+The first script exists because NCCL finds its peers by RoCE address (GID) on each port. A port
+with zero or two IPv4 GIDs makes NCCL choose wrongly or fail at start-up with "invalid usage";
+the script names the port to fix. The second checks the committed network configuration, MTU,
+kernel and driver, and the identity of the NCCL library in the image.
+
+Then, once `/v1/models` returns 200: confirm the model identity (`deepseek-v41-flash`, context
+length 1,048,576), run a chat round-trip, a forced tool call with thinking enabled, an emoji/CJK
+probe (decode corruption), check for zero `NCCL WARN` lines in all four logs, and run one
+~993K-token prefill. The measured receipts for each live in `research.md` on `dev`.
 
 ## Things that bite
 
-| symptom | cause / fix |
+| symptom | cause and fix |
 |---|---|
-| `cluster start` refuses: "no release benchmark qualifies this shape" | expected — this lane is `--unqualified-shape` until our own run is promoted (`site/lane.env` `SHAPE_UNQUALIFIED=1`) |
-| this lane starts beside another lane, or a retired one | upstream's own interlock only knows `spark-ds41f`/`^dsv41-`. The refusal is **this recipe's** `bin/guard.sh` (it still knows the archived lanes' container patterns); never run `upstream/bin/spark` by hand |
-| `cluster sync` says "the deployed commit does not carry it" | the `profile_committed()` site patch was lost in a re-vendor — see `VENDORED-AT.md` |
-| `doctor` says "tracked secret-like path" | the node map was renamed to `*.local.json`; it must stay `config/nodes-ring4.json` |
-| `build prepare` reports a missing patch | a re-vendor dropped part of the closure — regenerate with the closure script, never hand-copy |
-| NCCL "invalid usage" right after start | a routed PF lost or gained an IPv4 RoCE v2 GID — run `site/gate-gid-slot.sh` |
-| engine dies: `kernel prompt_ids input mapping shape[0] violates packed ABI constraint` | upstream #1356 (open): a short prompt-logprobs request beside live decodes. Keep `prompt_logprobs`, and `echo`+`logprobs`, off this endpoint until upstream fixes it; run the #1337 parity probe only on a drained ring |
-| image build refuses | needs ≥64 GiB MemAvailable and no `spark-ds41f`/`^dsv41-` container: stop the lane first |
-| boot log says the engine found a *different* container | `cluster start` refuses to replace an engine from another profile; that is correct — use that profile's own stop |
+| `cluster start` refuses: "no release benchmark qualifies this shape" | Expected. This lane is `--unqualified-shape` until its own benchmark run is promoted (`site/lane.env` sets `SHAPE_UNQUALIFIED=1`). |
+| It refuses because something else is serving | Upstream's own check only knows its own container names. The refusal comes from this recipe's `bin/guard.sh`, which also knows the archived lanes' patterns; never launch with `upstream/bin/spark` by hand. |
+| `cluster sync` says "the deployed commit does not carry it" | The site patch that scopes the deployed-commit check to the vendored tree (O3) was lost in a re-vendor — re-apply it per `upstream/VENDORED-AT.md`. |
+| `doctor` says "tracked secret-like path" | The node map was renamed to something ending `.local.json`; upstream's secret scan treats that suffix as a credential file. It must stay `config/nodes-ring4.json`. |
+| `build prepare` reports a missing patch | A re-vendor dropped part of the patch closure. Regenerate it with the closure tooling (`dev-tools/vendor/closure/` on `dev`), never hand-copy. |
+| NCCL "invalid usage" right after start | A ring port gained or lost its IPv4 RoCE address. Run `site/gate-gid-slot.sh`. |
+| Engine dies with `prompt_ids input mapping shape[0] violates packed ABI constraint` | Upstream #1356 (open): a short prompt-logprobs request beside live decoding. Keep `prompt_logprobs` and `echo`+`logprobs` off this endpoint, and run probes that send them only with the lane idle. |
+| Image build refuses | It needs at least 64 GiB of available memory and no `spark-ds41f` or `^dsv41-` container. Stop the lane first. |
+| The boot log says the engine found a *different* container | `cluster start` refuses to replace an engine started from another profile. That is correct; stop it with that profile's own `bin/stop.sh`. |
 
-## Docs in this recipe
+## Where to read more
 
 | file | contents |
 |---|---|
-| `site/FROM-ZERO.md` | four wiped nodes → served lane, from this recipe alone |
-| `upstream/VENDORED-AT.md` | the pin, the four site patches, and how to re-apply them |
-| `upstream/docs/` | upstream's own docs (`setup.md`, `switchless-topology.md`, `memory-profiles.md`, …) |
+| `site/FROM-ZERO.md` | rebuild the lane on four wiped nodes, using only this recipe |
+| `upstream/VENDORED-AT.md` | the pin, the four site patches, S1, the byte-identity rules and how to re-apply them |
+| `upstream/docs/` | upstream's own documentation (`setup.md`, `switchless-topology.md`, `memory-profiles.md`, …) |
+| `dev-tools/` (on `dev` only) | the re-vendor tooling, the S1 harness, the NCCL-proxy note and the handoffs behind the decisions — never deployed |
 
 Provenance, dated changelogs, gate receipts and decision records live on the `dev` branch.

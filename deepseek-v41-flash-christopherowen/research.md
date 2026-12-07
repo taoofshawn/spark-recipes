@@ -777,6 +777,12 @@ upstream's git checks); the promotion script now refuses `<recipe>/dev-tools/*` 
 path; `AGENTS.md` lists it as dev-only. Cross-references in `VENDORED-AT.md` and this file moved
 to the tracked paths.
 
+**follow-up (same day, second commit):** the same pass over the whole README — a glossary of the
+terms it uses, the 4 KiB vs 64 KiB explanation, upstream recheck, host settings, the branch reorg,
+the cluster and fabric, start/stop, the pre-measurement checks and the troubleshooting table.
+Facts, numbers, commands and warnings are unchanged; the section headings that were nested under
+"How this recipe differs from upstream" but were not about divergences are now top-level.
+
 **what stays untracked:** `.research/ds41f-1126/` (closure lists, comparisons — regenerable),
 `.research/wfe-proxy/` (the pristine and generated proxy sources; `mkpatch*.py` reproduces
 them), `.research/spark-ds41f-adoption/spec-and-plan.md` (superseded 1107 plan).

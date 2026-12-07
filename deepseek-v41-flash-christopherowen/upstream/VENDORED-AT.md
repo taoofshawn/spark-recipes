@@ -7,9 +7,12 @@
   **1,486 tracked files** after the site layer). `.git` stripped; this tree is a
   subdirectory of `spark-recipes`, so `deployment.repository` is *this* repo and
   `deployment.path` is `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.
-- **previous plan:** a fork (`taoofshawn/spark-ds41f`, branch `site-shawndo`) — superseded.
-  See `../../.research/HANDOFF-ds41f-inrepo-20261122.md` §1 for the comparison.
-- **superseded research:** `.research/spark-ds41f-adoption/spec-and-plan.md` (1107 pin).
+- **layout:** vendored in-repo (this subdirectory), not a fork and not a standalone checkout. A
+  fork would have to be updated and reconciled for every upstream change; a standalone checkout
+  at the repo root would change what every node pulls. In-repo costs only the four site patches
+  below. Tooling: `../dev-tools/vendor/` — the closure-only extraction and the site appliers.
+- **superseded:** the original 1107 adoption plan and the `taoofshawn/spark-ds41f` fork branch
+  (`site-shawndo`); neither is in use.
 
 ## What is vendored, and what is not
 
@@ -28,7 +31,8 @@
 ## The four site patches (re-apply after every re-vendor)
 
 Each one exists because this checkout is **not** the repository root, and upstream's tooling
-assumed it was. Scripts: `.research/spark-ds41f-adoption/scratch/patches/`.
+assumed it was. Scripts: `../dev-tools/vendor/appliers/` (tracked); the closure-only extraction
+they run against is `../dev-tools/vendor/closure/` — see `../dev-tools/vendor/README.md`.
 
 | # | file | change | what breaks without it |
 |---|---|---|---|
@@ -152,7 +156,7 @@ benching for it started 2026-12-01 and a release follows (forum `t384438` p235, 
 re-pin when the tag ships.
 
 Two upstream facts outlive this pin: **#1348** is closed unmerged, so nothing upstream replaces
-`expandable_segments` on 4 KiB pages (divergence leaf 7 stays as it is); and **#1356** is open
+`expandable_segments` on 4 KiB pages (divergence setting 7 stays as it is); and **#1356** is open
 and unfixed — a short prompt-logprobs request beside live decodes kills the engine, and
 `prompt_logprob.py` is unchanged in 1126, so this lane is probably exposed. Keep
 `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint until it is fixed.

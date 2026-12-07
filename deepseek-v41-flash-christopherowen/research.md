@@ -13,7 +13,7 @@ nothing deployed, no lane touched.** (Phase 2 has since run — see the entry be
 the current state: built, distributed, booted, gated, benched, and the lane is **active**.)
 Phase 2 (build → distribute → boot → gates → bench) was written as a separate
 handoff for an off-spark model, because it needs the sparks stopped:
-**`.research/HANDOFF-ds41f-inrepo-phase2-20261122.md`**, executed off branch
+**`dev-tools/handoffs/HANDOFF-ds41f-inrepo-phase2-20261122.md`**, executed off branch
 `adopt-ds41f-inrepo`.
 
 ### Provenance
@@ -23,7 +23,7 @@ handoff for an off-spark model, because it needs the sparks stopped:
 | upstream | `github.com/christopherowen/spark-ds41f` (Apache-2.0) |
 | release | **`spark-ds41f-1120`** (annotated tag, 2026-11-20) → commit `d3d40d941f2752fea95aa770eb10d41b5ad5aa1a` |
 | forum thread | [NVIDIA DGX Spark, "New Deepseek 4.1 flash recipe"](https://forums.developer.nvidia.com/t/384438) (`t384438`, 204 posts, last activity 2026-11-22) |
-| layout | **in-repo**, vendored under `upstream/` — not a fork. Rationale and the four obstacles that forced it: `.research/HANDOFF-ds41f-inrepo-20261122.md` |
+| layout | **in-repo**, vendored under `upstream/` — not a fork. Rationale and the four obstacles that forced it: `dev-tools/handoffs/HANDOFF-ds41f-inrepo-20261122.md` |
 | vendored files | 1,426 (closure-only: CLI, build inputs, 786 patches, manifests, docs, sonar corpus, `host/recovery/`) |
 | excluded | ~30,800 files: bench receipts under `experiments/**/{runs,receipts,results}`, `tests/`, `state/`, `site/` — none read by build/doctor/cluster/bench |
 | byte identity | the 1,426 vendored files were extracted from a `spark-ds41f-1120` checkout and validated to carry **no CR bytes** in any text file; the build closure (730 files: 5 series + 725 patches) is byte-exact, so `git am` sees what upstream shipped |
@@ -69,7 +69,7 @@ lane, and the only lane here whose image content is attested by five git-tree la
 The 10 `doctor --live` warnings are the host baseline all four lanes share (64 KiB kernel,
 memory saver, NVMe APST/coalescing, headless boot, modeset, UEFI order on two nodes,
 de-fragmentation, image not yet built). Full list and dispositions:
-`.research/HANDOFF-ds41f-inrepo-20261122.md` §6.1. **Do not run `sudo nmcli radio wifi off`** —
+`dev-tools/handoffs/HANDOFF-ds41f-inrepo-20261122.md` §6.1. **Do not run `sudo nmcli radio wifi off`** —
 this site's management network *is* `wlP9s9`, and upstream's "management port off wireless"
 warning assumes a wired mgmt port.
 
@@ -86,7 +86,7 @@ warning assumes a wired mgmt port.
 
 ### Phase 2
 
-Written as `.research/HANDOFF-ds41f-inrepo-phase2-20261122.md` — execute it off the
+Written as `dev-tools/handoffs/HANDOFF-ds41f-inrepo-phase2-20261122.md` — execute it off the
 `adopt-ds41f-inrepo` branch, on a session not hosted on the sparks. Build → distribute → boot
 → gates G1–G10 → D7 A/B → bench. The recipe stays `--unqualified-shape` until a run of ours is
 promoted into `upstream/manifests/suites/`.
@@ -259,7 +259,7 @@ show a latency regression. The entry's original verdict is retracted in both dir
 
 Still unmeasured, and the reason the item stays open: whether a shorter park slice (~100 µs) or a
 wall-clock drain deadline (instead of draining every 64 outer iterations) removes the ~64 ms idle
-CQ-drain delta documented in `.research/wfe-proxy/README.md`. That is the next round's job, with
+CQ-drain delta documented in `dev-tools/wfe/README.md`. That is the next round's job, with
 `--min-samples ≥ 6` and round-aware analysis.
 
 **Watts were not measured.** No host power rail exists on these units (no `powercap`, no PDC, `hwmon`
@@ -284,7 +284,7 @@ the SoC. Thermals and core shares are the admissible physical signals here.
   refuses a detached head (exit 4). Reattach to `adopt-ds41f-inrepo` before starting.
 - The harness hard-codes rank 0's GID subnet (`10.10.1.0/24`); ring slots have their own `/24`
   (`10.10.3.0`, `10.10.4.0`), so ranks 2 and 3 need the override — added as `WFE_HARNESS_GIDNET` in
-  `.research/wfe-proxy/harness.c`.
+  `dev-tools/wfe/harness.c`.
 - The head-node spread (2.28/2.26/2.22/1.80 cores) does not reproduce at true rest, and the head is no
   longer the hottest node — both are consistent with earlier contamination (previous sessions were served
   by this lane, so their "at rest" numbers were measured under traffic). Items 9 and 10 stay open as
@@ -294,7 +294,7 @@ the SoC. Thermals and core shares are the admissible physical signals here.
 `site/bench/2026-11-28-wfe-ab/{arm1-SPARKNET_ROCE_WFE-1.json,arm2-control-unset.json}`, this entry;
 branch `adopt-ds41f-inrepo` commits `4ed7763` (the A/B env key) and `2aa1d95` (its removal — the final
 committed environment block is the original one), `d6394b8`/`d076aee` (entry + receipts), and the
-2026-11-29 correction in this entry; `.research/wfe-proxy/{README.md,harness.c}` updated, untracked.
+2026-11-29 correction in this entry; `dev-tools/wfe/{README.md,harness.c}` updated (tracked since 2026-12-07).
 Containers restored from the image by `bin/stop.sh` + `bin/start.sh`; `/tmp/wfe-arm` staging and the
 probe binary removed from every node.
 
@@ -303,7 +303,7 @@ probe binary removed from every node.
 ## 2026-11-29 — round 2: configurable park slice and a wall-clock CQ drain deadline, six alternating arms (no acceptance)
 
 **what:** the two round-2 changes to the `SPARKNET_ROCE_WFE` proxy patch, both in the patched source
-(`.research/wfe-proxy/_roce_proxy.wfe.c`, regenerated by `mkpatch.py`, 202-line patch):
+(`dev-tools/wfe/mkpatch.py` regenerates the patched proxy source — that generated file is not tracked — 202-line patch):
 
 - **3a** — park slice from env: `SPARKNET_ROCE_WFE_SLICE_US`, default **100 µs** (the round-1 fixed
   `ROCE_WFE_SLICE_NS = 1000000` was a hard-coded 1 ms). At the original `idle % 64` cadence that turns the
@@ -381,7 +381,7 @@ that rank's device.
 **files:** `site/bench/2026-11-29-round2-arms/{arm1-control,arm2-3a,arm3-control,arm4-3b,arm5-control,arm6-3a3b}.json`,
 this entry; branch `adopt-ds41f-inrepo` commits `dc22a4e` (arm 2), `d0aac67` (arm 3 control), `4ebf3bd`
 (arm 4), `deb9cd4` (arm 5 control), `72d6fdc` (arm 6), `fb80e9f` (restore: keys removed) — range
-`55ed0e8..c083933` (base tip before the arms was `55ed0e8`); `.research/wfe-proxy/{README.md,harness.c,mkpatch.py,_roce_proxy.wfe.c}` updated, untracked.
+`55ed0e8..c083933` (base tip before the arms was `55ed0e8`); `dev-tools/wfe/{README.md,harness.c,mkpatch.py}` updated (tracked since 2026-12-07).
 Restored: environment block back to its pre-arm state, containers recreated from the image, every container's
 source hash `7bd114c95a35b6a0` with only `roce_proxy-7bd114c95a35b6a0.so` in the cache, no harness artifacts
 in any container `/tmp`, `/tmp/wfe-arm` staging deleted on all four nodes. The head checkout still carries
@@ -677,7 +677,7 @@ plan, three corrections), `site/FROM-ZERO.md` (start order), this entry.
 ## 2026-12-06 — post-reorg upstream recheck; the divergence document reconciled
 
 **what:** ran the upstream pass again after the dev/prod reorg
-(`.research/HANDOFF-20261206-dev-prod-branch-reorg.md`, P0–P5) and updated the divergence
+(`dev-tools/handoffs/HANDOFF-20261206-dev-prod-branch-reorg.md`, P0–P5) and updated the divergence
 document — `README.md` §"How this recipe differs from upstream" (post-reorg outcome table +
 an upstream-recheck block), `upstream/VENDORED-AT.md` §"Upstream drift", and this file.
 **Docs only:** no config change, no build, no boot. The lane still serves `spark-ds41f:1120`
@@ -726,7 +726,7 @@ container), and a 1126 boot should keep the 1120 rollback path warm.
 
 **reorg reconciliation — what the completed reorg changed in the recommendations:**
 
-- **proxy KEPT** (owner decision D3) → **leaf 10 KEEP** stands, but its reason changes: it tracks
+- **proxy KEPT** (owner decision D3) → **setting 10 KEEP** stands, but its reason changes: it tracks
   `BACKEND_MODEL=deepseek-v41-flash`, not a sibling lane. The audit's "archive the proxy" is
   recorded as **declined**, not pending.
 - **guard table KEPT deliberately** (R3): it detects a stale container from a retired lane; the
@@ -739,11 +739,11 @@ container), and a 1126 boot should keep the 1120 rollback path warm.
 - **`host.home` → `$HOME` (leaf 1) was the one clean revert, and it is done** — see the
   follow-up below.
 
-**Follow-up (same day): leaf 1 adopted on `dev`.** `config/cluster.json` `host.home` is `$HOME`
+**Follow-up (same day): setting 1 adopted on `dev`.** `config/cluster.json` `host.home` is `$HOME`
 now (`6371047`), the pin's value. `node_home()` resolves it from the map's `ssh_user`, so the
 paths are unchanged. Verified statically, no build, nothing sent to the nodes: `bin/spark doctor`
 → `configuration OK`, and `bin/spark --cluster-config config/cluster.json render spark-0f0b` is
-**byte-identical** before and after. The leaf count drops 39 → 38; `deployment.path` still holds
+**byte-identical** before and after. The differing-setting count drops 39 → 38; `deployment.path` still holds
 `{home}` and `bin/start.sh`'s drift check still matches its suffix.
 
 **not done:** the `site.json` `set{}` migration (blocked at this pin; it rides the next
@@ -755,18 +755,58 @@ and `VENDORED-AT.md` only at the next promotion.
 
 ---
 
+## 2026-12-07 — the re-vendor tooling, WFE harness and handoffs are tracked
+
+**what:** moved every `.research/` item whose loss would have cost real work into a new tracked,
+dev-only directory, `deepseek-v41-flash-christopherowen/dev-tools/`:
+
+| moved | to | why it matters |
+|---|---|---|
+| the site-layer appliers (`vendor.sh`, `nodes-map.py`, `scope-*.py`, `site-values.py`, `verify-vendor.sh`) | `dev-tools/vendor/appliers/` | this is the re-apply path `VENDORED-AT.md` cites for every re-vendor |
+| the 1126 closure extraction (`closure.py`, `extract.py`, `vendorbuild.py`) | `dev-tools/vendor/closure/` | rebuilds the closure-only tree at a pin |
+| the WFE harness, patch derivation, probes, A/B runner, plug correlation | `dev-tools/wfe/` | the only way to regenerate or re-measure S1 (−19.6 W) |
+| the NCCL-proxy-thread analysis | `dev-tools/notes/nccl-proxy-thread.md` | the largest open engine lever |
+| the adoption, reorg and spin-wait handoffs | `dev-tools/handoffs/` | the plans behind the vendored layout and P6/P7 |
+
+**why:** `.research/` is gitignored and existed on one workstation. The appliers and the patch
+derivation were only there; a dead disk would have meant re-deriving both.
+
+**also in this commit:** a plain-language rewrite of the README's divergence section (same facts
+and verdicts; jargon explained — "pin", "shape", "doorbell", why the vendored path breaks
+upstream's git checks); the promotion script now refuses `<recipe>/dev-tools/*` as a forbidden
+path; `AGENTS.md` lists it as dev-only. Cross-references in `VENDORED-AT.md` and this file moved
+to the tracked paths.
+
+**what stays untracked:** `.research/ds41f-1126/` (closure lists, comparisons — regenerable),
+`.research/wfe-proxy/` (the pristine and generated proxy sources; `mkpatch*.py` reproduces
+them), `.research/spark-ds41f-adoption/spec-and-plan.md` (superseded 1107 plan).
+
+**verified:** no runtime file moved — `bin/spark doctor` is unaffected; all edited markdown
+tables checked; every tracked cross-reference to the moved files was updated. The two Kasa
+scripts now read the Grafana token from `GRAFANA_TOKEN` — the untracked originals hardcoded it,
+and GitHub's push protection blocked the first push, so the value never reached the remote; the
+token should still be rotated because it sat in a workstation file. **Not done:** nothing
+executed on the nodes; the lane still serves 1120.
+
+**files:** `dev-tools/**` (new), `AGENTS.md`, `dev-tools/promote-to-prod.sh`, `README.md`,
+`upstream/VENDORED-AT.md`, this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-06)
 
-This is the **durable** list; `.research/` is gitignored scratch and its handoffs are working
-documents, not the record. The WFE work is complete and shipped (S1); nothing below blocks the lane
-from serving, and it is serving 1120 today.
+This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
+`.research/` is gitignored scratch holding only regenerable working data (the 1126 closure lists,
+the generated proxy sources, the superseded 1107 plan). Everything worth keeping lives in
+`dev-tools/` — the re-vendor tooling, the WFE harness, the NCCL-proxy note and the handoffs behind
+the decisions — or in this file.
 
 ### Recipe state — the tree is ahead of the lane
 
 | item | state | consequence |
 |---|---|---|
 | **1126 re-vendor** | committed (2026-12-02) and on both branches; `doctor` → `configuration OK` on a clean checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120`; every 1126 claim in the docs is static verification until P6 (`build prepare --lock` must print `fbcea6997275` / `402482c637fd`, then build → distribute → `./bin/start.sh` → gates) |
-| **`host.home` → `$HOME`** (leaf 1) | **adopted 2026-12-06** (`6371047`): `doctor` OK, `render spark-0f0b` byte-identical | nothing left to verify statically; the 1126 boot (P6) exercises it |
+| **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`): `doctor` OK, `render spark-0f0b` byte-identical | nothing left to verify statically; the 1126 boot (P6) exercises it |
 | **`site.json` `set{}` migration** (R2) | **blocked at this pin** — `set{}` is post-1126 (`50aa26a` is not in `890f8654`; 1126's docs cover the shape only) | adopt it in the same change as the next re-vendor, then move `master_addr`, `home`, `deployment.*` and socket names |
 | branch split | `main` = filtered export (recipe + `upstream/` + `site/fabric/` + proxy); `research.md` and `site/bench/**` are **dev-only** | the divergence table in `README.md` ships on both branches; the receipts behind it exist only on `dev` |
 

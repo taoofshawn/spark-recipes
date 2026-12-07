@@ -36,10 +36,15 @@ This file is identical on both branches (it is promoted like everything else), s
 
 - `<recipe>/research.md` — provenance, dated changelog, gate receipts, watchlist
 - `<recipe>/site/bench/**` — benchmark receipts
+- `<recipe>/dev-tools/**` — re-vendor tooling (site appliers + closure extraction), the WFE
+  harness and probe, the NCCL-proxy note and the handoffs behind them. Nothing here is read at
+  serve time; a tool that becomes runtime-critical moves to `site/` and onto the whitelist.
 - `.agents/**` — skills
 - `.archived/**` — the three retired 4x lanes and the 2-node era
-- `.research/**` — handoffs and local scratch
-- `dev-tools/**` — the promotion tool and its manifests
+- `.research/**` — local scratch only: regenerable working data (closure lists, generated proxy
+  sources, superseded plans). Anything that must survive this workstation is tracked in
+  `<recipe>/dev-tools/` or `research.md` instead.
+- `dev-tools/**` (repo root) — the promotion tool and its manifests
 
 ### Adding something new: decide the branch first
 
@@ -148,6 +153,7 @@ The recipe pins `MGMT_IPS=10.69.43.x` / `MGMT_IF=wlP9s9` in its own facts file
 |---|---|
 | `<recipe>/README.md` | that recipe's ops doc: start/stop via `bin/`, invariants, gates |
 | `<recipe>/research.md` | audit trail: provenance, dated changelog, watchlist, receipts — **dev only**, not on prod |
+| `<recipe>/dev-tools/` | dev-only tooling: `vendor/` (re-vendor appliers + closure extraction), `wfe/` (S1 harness, probes, power correlation), `notes/` (the NCCL-proxy analysis), `handoffs/` (the plans behind the decisions) |
 | `<recipe>/site/fabric/` | fabric facts, netplan + committed netplan, vendored host bootstrap, preflight, `REUSE.md` |
 | `<recipe>/site/FROM-ZERO.md` | rebuild the lane from wiped nodes |
 | `<recipe>/upstream/VENDORED-AT.md` | upstream pin + every site modification and its re-apply recipe |

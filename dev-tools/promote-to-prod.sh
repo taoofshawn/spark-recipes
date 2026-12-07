@@ -64,6 +64,7 @@ FORBIDDEN=(
   ".research/*"
   "$RECIPE/research.md"
   "$RECIPE/site/bench/*"
+  "$RECIPE/dev-tools/*"
 )
 
 DRY_RUN=0

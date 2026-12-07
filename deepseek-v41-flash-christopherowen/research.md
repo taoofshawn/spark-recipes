@@ -170,7 +170,7 @@ state = shipped `=2`).
 
 ## 2026-11-28 — clean baseline under the capped host, then the WFE gate and the A/B (lane left active)
 
-**what:** three things, in the order `.research/CONTINUATION-rebaseline-and-engine-ab.md` required them. (1) a trustworthy baseline after
+**what:** three things, in the order the rebaseline plan required them. (1) a trustworthy baseline after
 the host cap, with nothing else on the cluster; (2) the gate nobody had run — does a **GPU** store wake
 a core parked in `WFET` on this hardware; (3) the `SPARKNET_ROCE_WFE` A/B on the real workload, same
 binary in both arms, single variable.

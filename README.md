@@ -27,6 +27,10 @@ none of it.
 - `deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
   (`site/lane.env`) are `main`. Do not change them: `cluster sync` requires the deployed
   commit to be published on `origin/main`.
+- The **authoritative content contract** — the exact prod whitelist, what stays `dev`-only, and
+  how a new path is added — is the `Branches` section of [`AGENTS.md`](AGENTS.md). It and the
+  promotion tool's whitelist (`dev-tools/promote-to-prod.sh`, a `dev`-only path) must stay in
+  sync; a promotion refuses any path outside the whitelist.
 
 # links:
 - [model-name proxy](model-name-proxy/README.md): one stable client-facing name (`spark-llm`)

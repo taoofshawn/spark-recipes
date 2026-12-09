@@ -38,15 +38,42 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import shlex
 import string
 from pathlib import Path
 
 SITE_FILE = "config/site.json"
+# The recipe values a site may name for itself in SITE_FILE, without a commit.
+SITE_SOCKET_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+SITE_RUNTIME_ENVIRONMENT_KEYS = ("VLLM_DS41_CED_REPLAY_WINDOW",)
+SITE_ENVIRONMENT_KEYS = (*SITE_SOCKET_ENVIRONMENT_KEYS, *SITE_RUNTIME_ENVIRONMENT_KEYS)
+CED_REPLAY_WINDOW_MIN = 128
+SITE_SETTINGS = {
+    "distributed": ("master_addr",),
+    "host": ("home", "fan_control"),
+    "deployment": ("path", "repository", "branch"),
+    "environment": SITE_ENVIRONMENT_KEYS,
+}
+# The site settings that are true or false; the others are non-empty strings.
+SITE_SWITCHES = {("host", "fan_control")}
+
+
+def ced_replay_window_problem(value: object) -> str | None:
+    """Validate VLLM_DS41_CED_REPLAY_WINDOW (decimal integer string >= 128)."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value) or int(value) < CED_REPLAY_WINDOW_MIN:
+        return (
+            f"environment.VLLM_DS41_CED_REPLAY_WINDOW must be an integer string >= {CED_REPLAY_WINDOW_MIN} "
+            f"(got {value!r})"
+        )
+    return None
 # Where the selected model is mounted: a snapshot at /models with its blob store at
 # /blobs, or a whole Hugging Face hub cache at /hub (a snapshot whose blobs link on into
 # a shared store resolves only inside the hub it was laid out in).
 MODEL_MOUNTS = ("/models", "/blobs", "/hub")
+# Where a standalone speculative drafter checkpoint (``drafter``, one of ``drafters``) is
+# mounted when it does not share the target model's ``/hub`` cache root.
+DRAFTER_MOUNTS = ("/drafter", "/drafter-blobs", "/drafter-hub")
 # GLP steering (``glp``): where the file is mounted, the variables vLLM reads, and the hub
 # cache on each node that ``hf download`` fills.
 GLP_TARGET = "/glp/vector.gguf"
@@ -78,12 +105,17 @@ LOCAL_STRIP_FABRIC_KEYS = (
     "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES",
     "SPARKNET_ROCE_PROXY_CPU",
     "SPARKNET_ROCE_TIMEOUT_MS",
+    "SPARKNET_ROCE_HOST_WAKE",
+    "SPARKNET_ROCE_PREFILL_POLL_BUSY",
+    "SPARKNET_ROCE_IDLE_SPIN_MS",
     "SPARKNET_ROCE_PP_PEER_HCAS",
     "SPARKNET_ROCE_PP_HCA",
     "SPARKNET_ROCE_PP_SLOT_BYTES",
     "SPARKNET_ROCE_PP_PACK_BYTES",
     "SPARKNET_ROCE_PP_TIMEOUT_MS",
     "SPARKNET_ROCE_PP_PROXY_CPU",
+    "VLLM_SHARE_PYNCCL_COMMS",
+    "NCCL_PROXY_CPUSET",
 )
 # sparknet's direct / oneshot-switched fabric settings (replacing tp4-ring's 4-channel ring values).
 SWITCHED_DIRECT_ENV = {
@@ -227,6 +259,15 @@ def model_snapshot(cluster: dict) -> str:
     return f"{profile['hub']}/{profile['snapshot']}" if "hub" in profile else profile["snapshot"]
 
 
+def model_download(cluster: dict) -> str | None:
+    """The ``hf download`` command for the selected model, when its snapshot is a Hugging
+    Face cache path (``models--<owner>--<name>/snapshots/<revision>``)."""
+    found = re.search(r"models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", model_snapshot(cluster))
+    if found is None:
+        return None
+    return shlex.join(["hf", "download", f"{found[1]}/{found[2]}", "--revision", found[3]])
+
+
 def _with_model_mounts(cluster: dict) -> None:
     mounts, path = model_mounts(cluster)
     cluster["container"]["mounts"] = mounts + [
@@ -234,6 +275,132 @@ def _with_model_mounts(cluster: dict) -> None:
     if not cluster["serve_args"] or not cluster["serve_args"][0].startswith("/"):
         raise SystemExit("serve_args must start with the model path")
     cluster["serve_args"] = [path, *cluster["serve_args"][1:]]
+
+
+def _drafter_profile(cluster: dict) -> dict | None:
+    name = cluster.get("drafter")
+    if not name:
+        return None
+    drafters = cluster.get("drafters", {})
+    if name not in drafters:
+        raise SystemExit(
+            f"unknown drafter {name!r}; the recipe defines {', '.join(sorted(drafters))}"
+        )
+    return drafters[name]
+
+
+def drafter_mounts(cluster: dict) -> tuple[list[list[str]], str] | None:
+    """The mounts of the selected standalone drafter (``drafter``, one of ``drafters``) and the
+    container path vLLM loads it from, or None when no standalone drafter is selected. When the
+    drafter uses the same Hugging Face ``hub`` root as the target model, ``/hub`` is reused
+    without a duplicate bind mount."""
+    profile = _drafter_profile(cluster)
+    if profile is None:
+        return None
+    if "hub" in profile:
+        if "snapshot" not in profile:
+            raise SystemExit("drafter profile with hub must define snapshot")
+        same_hub = ("models" in cluster and _model_profile(cluster).get("hub") == profile["hub"]) or any(
+            mount[:2] == [profile["hub"], "/hub"]
+            for mount in cluster.get("container", {}).get("mounts", [])
+        )
+        if same_hub:
+            return [], f"/hub/{profile['snapshot']}"
+        return [[profile["hub"], "/drafter-hub", "ro"]], f"/drafter-hub/{profile['snapshot']}"
+    if "snapshot" not in profile or "blobs" not in profile:
+        raise SystemExit("drafter profile must define hub+snapshot or snapshot+blobs")
+    return (
+        [[profile["snapshot"], "/drafter", "ro"], [profile["blobs"], "/drafter-blobs", "ro"]],
+        "/drafter",
+    )
+
+
+def drafter_snapshot(cluster: dict) -> str | None:
+    """The selected standalone drafter's snapshot directory on the host (``{home}`` unexpanded),
+    or None when no standalone drafter is selected."""
+    profile = _drafter_profile(cluster)
+    if profile is None:
+        return None
+    return f"{profile['hub']}/{profile['snapshot']}" if "hub" in profile else profile["snapshot"]
+
+
+def drafter_download(cluster: dict) -> str | None:
+    """The ``hf download`` command for a standalone drafter with ``repo`` and ``revision``."""
+    profile = _drafter_profile(cluster)
+    if profile is None or not profile.get("repo") or not profile.get("revision"):
+        return None
+    return shlex.join(["hf", "download", profile["repo"], "--revision", profile["revision"]])
+
+
+def _recompute_draft_derived_args(cluster: dict, drafts: int) -> None:
+    args = list(cluster["serve_args"])
+    streams = _argument(args, "--max-num-seqs")
+    if streams is None:
+        return
+    rows = int(streams) * (1 + drafts)
+    current_max = _argument(args, "--max-cudagraph-capture-size")
+    if current_max == str(rows):
+        return
+    if "--max-cudagraph-capture-size" in args:
+        args[args.index("--max-cudagraph-capture-size") + 1] = str(rows)
+    if "--compilation-config" in args:
+        at = args.index("--compilation-config") + 1
+        comp = json.loads(args[at])
+        if "cudagraph_capture_sizes" in comp:
+            comp["cudagraph_capture_sizes"] = capture_sizes(rows)
+            args[at] = json.dumps(comp, separators=(",", ":"))
+    batched = _argument(args, "--max-num-batched-tokens")
+    if batched is not None and "--long-prefill-token-threshold" in args:
+        args[args.index("--long-prefill-token-threshold") + 1] = str(int(batched) - rows)
+    cluster["serve_args"] = args
+
+
+def _with_drafter(cluster: dict, previous: dict | None = None) -> None:
+    """Render ``drafter`` (one of ``drafters``) into ``container.mounts`` and
+    ``--speculative-config`` while preserving the shape's attention backend, TP size and
+    adaptive-verification cost curve."""
+    mounts = cluster["container"].setdefault("mounts", [])
+    mounts[:] = [mount for mount in mounts if mount[1] not in DRAFTER_MOUNTS]
+    profile = _drafter_profile(cluster)
+    if profile is None:
+        if previous and "--speculative-config" in cluster["serve_args"]:
+            args = list(cluster["serve_args"])
+            at = args.index("--speculative-config") + 1
+            if at < len(args):
+                spec = json.loads(args[at])
+                spec.pop("model", None)
+                if spec.get("method") == previous.get("method", "dfly2"):
+                    spec["method"] = "dspark"
+                args[at] = json.dumps(spec, separators=(",", ":"))
+                cluster["serve_args"] = args
+        return
+    resolved = drafter_mounts(cluster)
+    assert resolved is not None
+    extra_mounts, path = resolved
+    if extra_mounts:
+        insert_at = 0
+        while insert_at < len(mounts) and mounts[insert_at][1] in MODEL_MOUNTS:
+            insert_at += 1
+        mounts[insert_at:insert_at] = extra_mounts
+    args = list(cluster["serve_args"])
+    if "--speculative-config" not in args:
+        raise SystemExit("drafter requires --speculative-config in serve_args")
+    at = args.index("--speculative-config") + 1
+    spec = json.loads(args[at])
+    spec["method"] = profile.get("method", "dfly2")
+    spec["model"] = path
+    if "drafts" in profile:
+        drafts = int(profile["drafts"])
+        spec["num_speculative_tokens"] = drafts
+    for key, value in (profile.get("speculative") or {}).items():
+        if value is None:
+            spec.pop(key, None)
+        else:
+            spec[key] = value
+    args[at] = json.dumps(spec, separators=(",", ":"))
+    cluster["serve_args"] = args
+    if "drafts" in profile:
+        _recompute_draft_derived_args(cluster, int(profile["drafts"]))
 
 
 def glp_file(cluster: dict) -> str | None:
@@ -448,6 +615,7 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
         "drafts": drafts,
         "engram_on_disk": str(on_disk).lower(),
         "engram_table_memory": "disk" if on_disk else "device",
+        "renderer_num_workers": sizing.get("renderer_num_workers", 8),
     }
     return {key: str(value) for key, value in {**sizing, **derived}.items()}
 
@@ -467,20 +635,33 @@ def resolve(recipe: dict, name: str) -> dict:
     _with_pipeline_parallel(cluster, int(fill["pipeline_parallel_size"]), int(fill["nnodes"]))
     _with_engram_on_disk(cluster, engram_on_disk(recipe, shape))
     _with_speculative(cluster, shape)
-    cluster["environment"] = {**recipe["environment"], **shape.get("environment", {})}
-    overlap = set(recipe["environment"]) & set(shape.get("environment", {}))
+    shape_env = shape.get("environment", {})
+    overlap = set(recipe["environment"]) & set(shape_env)
     if overlap:
         raise SystemExit(f"shape {name} repeats shared environment {', '.join(sorted(overlap))}")
+    cluster["environment"] = {
+        k: v for k, v in {**recipe["environment"], **shape_env}.items() if v is not None
+    }
     if int(fill["pipeline_parallel_size"]) > 1:
         cluster["environment"].pop("VLLM_LATE_ADMISSION_LAYER", None)
     cluster["fabric"] = shape["fabric"]
+    memory_gib = shape["sizing"].get("memory_gib")
+    if memory_gib is not None:
+        docker_args = cluster.get("container", {}).get("docker_run_args")
+        if isinstance(docker_args, list):
+            cluster["container"]["docker_run_args"] = [
+                f"--memory={memory_gib}g" if arg.startswith("--memory=") else
+                f"--memory-swap={memory_gib}g" if arg.startswith("--memory-swap=") else arg
+                for arg in docker_args
+            ]
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "oneshot-pp2-ring4":
         cluster["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "local":
         docker_args = cluster.get("container", {}).get("docker_run_args")
         if isinstance(docker_args, list):
             cluster["container"]["docker_run_args"] = [
-                arg for arg in docker_args if arg != "--device=/dev/infiniband:/dev/infiniband:rwm"
+                "--cpuset-cpus=5-9,15-19" if arg == "--cpuset-cpus=0-9,15-19" else arg
+                for arg in docker_args if arg != "--device=/dev/infiniband:/dev/infiniband:rwm"
             ]
         for key in LOCAL_STRIP_FABRIC_KEYS:
             cluster["environment"].pop(key, None)
@@ -491,6 +672,8 @@ def resolve(recipe: dict, name: str) -> dict:
         cluster["benchmark_reference"] = shape["benchmark_reference"]
     if "models" in recipe:
         _with_model_mounts(cluster)
+    if "drafters" in recipe and recipe.get("drafter"):
+        _with_drafter(cluster)
     if "generation_defaults" in recipe:
         _with_generation_defaults(cluster)
     if "glp" in recipe:
@@ -568,8 +751,7 @@ def overlay(arm: dict, base: dict) -> dict:
             cluster.get("environment", {}).pop("VLLM_LATE_ADMISSION_LAYER", None)
         if "--speculative-config" in cluster["serve_args"]:
             _with_speculative(cluster, {"speculative": {"draft_tensor_parallel_size": tp}})
-    if "speculative" in sets:
-        _with_speculative(cluster, {"speculative": cluster.pop("speculative")})
+    speculative_override = cluster.pop("speculative") if "speculative" in sets else None
     for dotted in arm.get("unset", []):
         parts = dotted.split(".")
         node = cluster
@@ -586,6 +768,10 @@ def overlay(arm: dict, base: dict) -> dict:
         if not isinstance(node, dict) or last not in node:
             raise SystemExit(f"the arm unsets {dotted}, which its base does not set")
         del node[last]
+    if base.get("drafter") or cluster.get("drafter"):
+        _with_drafter(cluster, previous=_drafter_profile(base) if base.get("drafter") else None)
+    if speculative_override is not None:
+        _with_speculative(cluster, {"speculative": speculative_override})
     for key in ("shape", "benchmark_reference"):
         cluster.pop(key, None)
     if "notes" in arm:
@@ -614,12 +800,60 @@ def overlay(arm: dict, base: dict) -> dict:
     return cluster
 
 
-def site_shape(root: Path) -> str | None:
-    """The shape this site is cabled as (``config/site.json``), or None."""
+def site_file(root: Path) -> dict:
+    """``config/site.json``, the git-ignored file of what is true of this site only: the
+    ``shape`` it is cabled as and, under ``set``, the few recipe values that name the
+    site (``SITE_SETTINGS``). An absent file is an empty one."""
     path = root / SITE_FILE
     if not path.is_file():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))["shape"]
+        return {}
+    try:
+        site = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"invalid JSON in {SITE_FILE}: {error}") from error
+    allowed = ", ".join(
+        f"{section}.{key}" for section, keys in SITE_SETTINGS.items() for key in keys)
+    if not isinstance(site, dict) or set(site) - {"shape", "set"}:
+        raise SystemExit(f"{SITE_FILE} holds shape and set; set may name {allowed}")
+    settings = site.get("set", {})
+    if not isinstance(settings, dict):
+        raise SystemExit(f"{SITE_FILE}: set is an object; it may name {allowed}")
+    for section, values in settings.items():
+        if section not in SITE_SETTINGS or not isinstance(values, dict):
+            raise SystemExit(f"{SITE_FILE}: set.{section} is not a site setting; set may name {allowed}")
+        for key, value in values.items():
+            if key not in SITE_SETTINGS[section]:
+                raise SystemExit(
+                    f"{SITE_FILE}: set.{section}.{key} is not a site setting; set may name {allowed}. "
+                    "Any other change to the recipe is a commit (docs/setup.md, Carrying a site change of your own)")
+            if (section, key) in SITE_SWITCHES:
+                if not isinstance(value, bool):
+                    raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be true or false")
+            elif not isinstance(value, str) or not value:
+                raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
+            if section == "environment" and key == "VLLM_DS41_CED_REPLAY_WINDOW":
+                problem = ced_replay_window_problem(value)
+                if problem:
+                    raise SystemExit(f"{SITE_FILE}: set.{problem}")
+    return site
+
+
+def site_shape(root: Path) -> str | None:
+    """The shape this site is cabled as (``config/site.json``), or None."""
+    return site_file(root).get("shape")
+
+
+def site_settings(root: Path) -> dict:
+    """The recipe values this site names for itself (``set`` of ``config/site.json``)."""
+    return site_file(root).get("set", {})
+
+
+def with_site_settings(cluster: dict, settings: dict) -> dict:
+    """``cluster`` with the site's own values in place of the recipe's. They name the
+    site, not the engine: where the head listens, where the checkout lives and is
+    fetched from, which interface carries the control traffic, and whether its units
+    run the fan-floor control."""
+    return _merge(cluster, settings) if settings else cluster
 
 
 def chosen_shape(recipe: dict, root: Path, override: str | None = None) -> str | None:

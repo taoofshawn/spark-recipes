@@ -86,17 +86,19 @@ ls ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapsh
 
 ```bash
 cd upstream
-python3 bin/spark build prepare                  # fetches 8 pinned sources, applies 742+14+3+1 patches
+python3 bin/spark build prepare                  # fetches the pinned sources, applies 19+14+4+2+1 patches
 python3 bin/spark build check                    # verifies patch heads/trees
 free -g | sed -n 2p                             # need >= 64 GiB MemAvailable
 python3 bin/spark --cluster-config config/cluster.json build image --apply
 python3 bin/spark --cluster-config config/cluster.json build distribute --apply
 ```
 
-Needs no `spark-ds41f`/`^dsv41-` container running and ≥64 GiB free memory. Distribution
+Needs no `spark-ds41f`/`^dsv41-` container running and ≥64 GiB free memory. The 1209 build also
+pulls its base image (`docker.io/vllm/vllm-openai@sha256:9e55ab45…`) and compiles the
+`packages/spark_ds41` wheel in-image, so give it network and time. Distribution
 streams the image over the management link (~30 GB ≈ 6 min/node) and re-checks content
-identity per node. The result must carry five tree labels equal to
-`releases/spark-ds41f-1126/cluster.json`'s `expected_labels` (see `site/lane.env`
+identity per node. The result must carry six tree labels equal to
+`releases/spark-ds41f-1209/cluster.json`'s `expected_labels` (see `site/lane.env`
 `EXPECTED_LABELS`).
 
 ## 5. Serve
@@ -144,8 +146,9 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
 | `doctor`: "tracked secret-like path" | the node map was renamed to `*.local.json`; keep `config/nodes-ring4.json` |
 | `build prepare`: missing patch | the closure was hand-edited; regenerate it |
 | image build refuses | ≥64 GiB free memory and no `spark-ds41f` container |
-| `Permission denied` running `bin/spark` or `scripts/memguard*.sh` on a node | the vendor pass committed the tree `100644`; upstream pins the executed paths `100755`. Restore modes with `git update-index --chmod +x`, push, pull — see `upstream/VENDORED-AT.md` step 4. Do not chmod on the node |
-| `rw mount source is unavailable: …/upstream/cache` | `{checkout}/cache` must exist on every node before the first start; nothing in the tree creates it |
+| `Permission denied` running `bin/spark` or `scripts/memguard*.sh` on a node | the vendor pass committed the tree `100644`; upstream pins the executed paths `100755` (the 1209 tree carries all 130 of them). Restore modes with `git update-index --chmod +x`, push, pull — see `upstream/VENDORED-AT.md` step 4. Do not chmod on the node |
+| `rw mount source is unavailable: …/upstream/cache` | `{checkout}/cache` must exist on every node before the first start; `cluster sync` creates it at 1209, older pins need the `mkdir` above |
+| `cluster start` refuses: "the nodes run different kernels" | new at 1209: every rank must report the same `uname -r` and page size; boot them all into `6.17.0-1032-nvidia` |
 | `shape tp4-ring-4k: unset belong to every shape, not one` | `unset` is an arm-overlay key, not a shape key (`scripts/recipe.py:58`, rejection at `:166`); measure an unset arm by deleting the key from the extended shape |
 | NCCL hangs / QP RTR timeout | fabric wiring — `site/fabric/preflight.sh` first |
 | the container exists from a previous run | `./bin/stop.sh` (captures logs, removes) |

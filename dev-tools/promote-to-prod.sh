@@ -21,7 +21,7 @@
 #   --staging <ref>  local branch that receives the commit (default: prod-staging)
 #   --check <rev>    validate an existing prod revision: whitelist, modes, forbidden paths
 #   --expect-modes N fail unless N files under upstream/{bin,scripts,host} are 100755
-#                    (default 31; 0 disables the assertion)
+#                    (default 33 at the 1209 pin; 0 disables the assertion)
 #
 # Preconditions in build mode:
 #   * tracked worktree/index clean (`git status --porcelain` empty)
@@ -71,7 +71,7 @@ DRY_RUN=0
 FROM_REV=dev
 STAGING=prod-staging
 CHECK_REV=
-EXPECT_MODES=31
+EXPECT_MODES=33
 
 while (($#)); do
   case $1 in

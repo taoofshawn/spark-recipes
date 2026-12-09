@@ -275,6 +275,40 @@ def remote_runtime_problems(
         return [problem for node_problems in findings for problem in node_problems]
 
 
+def existing_container_message(name: str, inspection: str) -> str:
+    """Why a start refuses a container that is already there, and what to do about it.
+
+    A running one is an engine that serves or is still starting (a first start compiles
+    every kernel and is quiet for a long time); a stopped one is what an earlier start or
+    stop left for inspection."""
+    try:
+        state = json.loads(inspection)[0]["State"]
+    except (ValueError, LookupError, TypeError):
+        state = {}
+    if state.get("Running"):
+        return (
+            f"container {name} is already running (since {state.get('StartedAt', 'an unknown time')}): "
+            "it is serving, or an earlier start is still compiling kernels. Check it with "
+            "`doctor --live`; to stop it and start again, pass --replace"
+        )
+    return (
+        f"a stopped container {name} is left from an earlier start or stop; "
+        "pass --replace to remove it and start again"
+    )
+
+
+def checkout_mount_sources(cluster: dict, checkout: str) -> list[str]:
+    """The read-write mount sources the profile keeps inside the deployment checkout (the
+    JIT cache). They are git-ignored, so a fresh clone lacks them; `cluster sync` creates
+    them with the checkout. A source anywhere else is the site's to provide."""
+    inside = []
+    for source, _, mode in cluster["container"]["mounts"]:
+        directory = PurePosixPath(host_path(cluster, source))
+        if mode == "rw" and ".." not in directory.parts and PurePosixPath(checkout) in directory.parents:
+            inside.append(str(directory))
+    return inside
+
+
 def mount_test_script(cluster: dict) -> str:
     """One remote script testing every mount source (writable for rw, readable for ro)."""
     lines = []
@@ -350,7 +384,12 @@ def node_runtime_problems(
     mounts = run_ssh(nodes, node, "sh", "-c", mount_test_script(cluster))
     for line in mounts.stdout.splitlines():
         mode, _, source = line.partition(" ")
-        problems.append(f"{node['name']}: {mode} mount source is unavailable: {source}")
+        hint = (
+            f" (`cluster sync --apply` creates it, or run `mkdir -p {source}` on the node)"
+            if source in checkout_mount_sources(cluster, repository_path(cluster)) else ""
+        )
+        problems.append(f"{node['name']}: {mode} mount source is unavailable: {source}{hint}")
+    problems.extend(node_model_problems(cluster, nodes, node))
     problems.extend(node_glp_problems(cluster, nodes, node))
     image = run_ssh(
         nodes,
@@ -385,9 +424,7 @@ def node_runtime_problems(
                 problems.append(finding if node["head"] else Drift(finding))
     existing = run_ssh(nodes, node, "docker", "inspect", name)
     if existing.returncode == 0 and not allow_existing:
-        problems.append(
-            f"{node['name']}: container {name} already exists; use --replace explicitly"
-        )
+        problems.append(f"{node['name']}: {existing_container_message(name, existing.stdout)}")
     # --replace replaces only a container of this profile's name: an engine serving under
     # another (an arm from before the rename to spark-ds41f, or after it) would keep the GPU.
     others = run_ssh(nodes, node, "docker", "ps", *serving_filters(cluster),
@@ -405,6 +442,30 @@ def node_runtime_problems(
     return problems
 
 
+def kernel_agreement_problems(nodes: dict) -> list[str]:
+    """Every rank on one kernel and one page size.
+
+    The recipe is qualified on one kernel; a node on another is a warning, because a newer
+    kernel is unqualified rather than known bad. Ranks that differ from each other are a
+    problem whatever they run: mixed rank state is what makes a cluster slow or wrong
+    without saying why. A node that cannot be read is another check's to report."""
+    if len(nodes["nodes"]) < 2:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(
+            lambda node: run_ssh(nodes, node, "sh", "-c", "uname -r; getconf PAGESIZE"), nodes["nodes"]))
+    running = {}
+    for node, result in zip(nodes["nodes"], results):
+        lines = result.stdout.split()
+        if result.returncode == 0 and len(lines) == 2:
+            running[node["name"]] = f"{lines[0]} with {lines[1]}-byte pages"
+    if len(set(running.values())) < 2:
+        return []
+    return ["the nodes run different kernels: "
+            + ", ".join(f"{name} {kernel}" for name, kernel in running.items())
+            + "; boot every node into the same kernel before starting"]
+
+
 def start_findings(
     cluster: dict, nodes: dict, upstreams: dict, *, allow_existing: bool, cluster_config: str
 ) -> list[str]:
@@ -412,6 +473,7 @@ def start_findings(
     against this checkout's commit. They only read, so the plan makes them too."""
     return [
         *local_deployment_problems(cluster, nodes, upstreams),
+        *kernel_agreement_problems(nodes),
         *remote_runtime_problems(cluster, nodes, repository_revision(),
                                  allow_existing=allow_existing, cluster_config=cluster_config),
     ]
@@ -574,6 +636,11 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
                 if copied.returncode:
                     detail = copied.stderr.strip() or copied.stdout.strip()
                     raise RuntimeError(f"{node['name']}: cannot copy {relative}: {detail}")
+            for directory in checkout_mount_sources(cluster, path):
+                made = run_ssh(nodes, node, "mkdir", "-p", directory)
+                if made.returncode:
+                    detail = made.stderr.strip() or made.stdout.strip()
+                    raise RuntimeError(f"{node['name']}: cannot create {directory}: {detail}")
             doctor = run_ssh(
                 nodes,
                 node,
@@ -684,6 +751,11 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
     On GB10 UMA, clean VFS page-cache and dentry pages scattered across 2 MiB
     pageblocks consume ``MemFree`` and block ``kcompactd`` from coalescing
     ``>= 2 MiB`` contiguous physical blocks before ``cuMemCreate`` weight loading.
+    A 2 MiB hugepage sweep runs first to flip ``MIGRATE_UNMOVABLE`` 512 MiB
+    pageblocks left behind by ``cuMemCreate`` back to ``MIGRATE_MOVABLE`` before
+    compaction and the 512 MiB hugepage sweep; without that flip, SLUB sprays
+    unreclaimable slabs across the empty ``Unmovable`` pageblocks and collapses
+    ``O13`` to 0 across restarts.
     Runs only after any existing serving container has stopped and before rank launch.
     """
     if not target_nodes:
@@ -697,13 +769,29 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
             "-n",
             "sh",
             "-c",
-            "sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory; "
+            "sync; echo 3 > /proc/sys/vm/drop_caches; "
+            "if [ -w /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages ]; then "
+            "hp2m=$(awk '/^MemFree:/{v=int(($2-4194304)/2048); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+            "if [ -n \"$hp2m\" ] && [ \"$hp2m\" -gt 0 ] 2>/dev/null; then "
+            "echo \"$hp2m\" > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
+            "echo 0 > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
+            "fi; fi; "
+            "echo 1 > /proc/sys/vm/compact_memory; "
             "if [ -w /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages ]; then "
             "for _pass in 1 2; do "
-            "o13=$(awk '/Node 0, zone[[:space:]]+Normal/{print $NF}' /proc/buddyinfo 2>/dev/null); "
-            "if [ -n \"$o13\" ] && [ \"$o13\" -gt 0 ] 2>/dev/null; then "
-            "echo \"$o13\" > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
+            "hp512=$(awk '/^MemFree:/{v=int(($2-4194304)/524288); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+            "if [ -n \"$hp512\" ] && [ \"$hp512\" -gt 0 ] 2>/dev/null; then "
+            "echo \"$hp512\" > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
             "echo 0 > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
+            "fi; "
+            "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
+            "done; "
+            "elif [ -w /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages ]; then "
+            "for _pass in 1 2; do "
+            "hp32=$(awk '/^MemFree:/{v=int(($2-4194304)/32768); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+            "if [ -n \"$hp32\" ] && [ \"$hp32\" -gt 0 ] 2>/dev/null; then "
+            "echo \"$hp32\" > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
+            "echo 0 > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
             "fi; "
             "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
             "done; fi",
@@ -719,6 +807,18 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
         print(f"WARN: {warning}", file=sys.stderr, flush=True)
 
 
+STARTUP_REPORT_SECONDS = 60
+
+
+def startup_progress(nodes: dict, head: dict, name: str, elapsed: int) -> str:
+    """One line for a start that is still running: the time so far and the head rank's
+    latest log line, so a long kernel compilation does not read as a hang."""
+    logs = run_ssh(nodes, head, "docker", "logs", "--tail", "1", name)
+    lines = (logs.stdout or logs.stderr).strip().splitlines()
+    latest = lines[-1].strip()[:160] if lines else "no log line yet"
+    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}: {latest}"
+
+
 def wait_for_api(cluster: dict, nodes: dict) -> None:
     head = next(node for node in nodes["nodes"] if node["head"])
     name = cluster["container"]["name"]
@@ -726,8 +826,18 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
     timeout = int(cluster["deployment"]["ready_timeout_seconds"])
     deadline = time.monotonic() + timeout
     unreachable_since: dict[str, float] = {}
-    print(f"waiting up to {timeout}s for {head['name']} API readiness", flush=True)
+    print(
+        f"waiting up to {timeout}s for {head['name']} API readiness. A first start compiles "
+        "every kernel into the JIT cache and can take 45 minutes; later starts take about "
+        "two minutes. Leave it running: a second `cluster start` does not speed it up",
+        flush=True,
+    )
+    started = time.monotonic()
+    next_report = started + STARTUP_REPORT_SECONDS
     while time.monotonic() < deadline:
+        if time.monotonic() >= next_report:
+            next_report += STARTUP_REPORT_SECONDS
+            print(startup_progress(nodes, head, name, int(time.monotonic() - started)), flush=True)
         unavailable = False
         for node in nodes["nodes"]:
             state = run_ssh(
@@ -1331,26 +1441,67 @@ def cache_host_directory(cluster: dict, container_path: str) -> str:
     return str(PurePosixPath(cache_mount_source(cluster)) / below)
 
 
-def profile_caches(cluster: dict, caches: dict[str, tuple[str, ...]]) -> tuple[list[dict], list[str], list[str]]:
+MULTI_ROOT_CACHE_VARIABLES = frozenset({"TILELANG_CACHE_DIR"})
+
+
+def profile_caches(
+    cluster: dict,
+    caches: dict[str, tuple[str, ...]],
+    *,
+    include_read_only: bool = True,
+) -> tuple[list[dict], list[str], list[str]]:
     """The node directories of the named caches, as the profile's environment sets them:
     the directories, a note for each cache the profile does not set, and each value the
-    path guard refuses."""
+    path guard refuses.
+
+    Variables in ``MULTI_ROOT_CACHE_VARIABLES`` (such as TileLang's ``TILELANG_CACHE_DIR``,
+    TileLang #3807) accept colon-separated roots where the first root is writable and
+    subsequent roots are read-only lookup directories. ``cache status`` inspects all roots;
+    ``cache clear`` passes ``include_read_only=False`` so read-only roots are never emptied."""
     environment = cluster.get("environment", {})
     directories, unset, refused = [], [], []
     for name, variables in caches.items():
-        values: dict[str, list[str]] = {}
+        # Preserve insertion order of (path, read_only) -> list of variable names
+        values: dict[str, tuple[list[str], bool]] = {}
+        any_set = False
         for variable in variables:
-            if environment.get(variable):
-                values.setdefault(str(environment[variable]), []).append(variable)
-        if not values:
+            raw = environment.get(variable)
+            if not raw:
+                continue
+            any_set = True
+            raw_str = str(raw)
+            if variable in MULTI_ROOT_CACHE_VARIABLES and ":" in raw_str:
+                parts = raw_str.split(":")
+                if any(not part for part in parts):
+                    refused.append(
+                        f"{name}: {variable}={raw_str}: multi-root cache path must not contain empty segments"
+                    )
+                    continue
+                entries = [(part, idx > 0) for idx, part in enumerate(parts)]
+            else:
+                entries = [(raw_str, False)]
+            for part, read_only in entries:
+                if read_only and not include_read_only:
+                    continue
+                if part in values:
+                    named, prev_ro = values[part]
+                    if variable not in named:
+                        named.append(variable)
+                    values[part] = (named, prev_ro and read_only)
+                else:
+                    values[part] = ([variable], read_only)
+        if not any_set:
             unset.append(f"{name}: the profile sets no {' or '.join(variables)}; skipped")
-        for value, named in values.items():
+        for value, (named, read_only) in values.items():
             try:
                 host = cache_host_directory(cluster, value)
             except ValueError as error:
                 refused.append(f"{name}: {', '.join(named)}={value}: {error}")
                 continue
-            directories.append({"name": name, "variables": named, "container": value, "host": host})
+            entry = {"name": name, "variables": named, "container": value, "host": host}
+            if read_only:
+                entry["read_only"] = True
+            directories.append(entry)
     return directories, unset, refused
 
 
@@ -1463,8 +1614,13 @@ def command_cache_status(args: argparse.Namespace) -> int:
     directories, unset, refused = profile_caches(cluster, {**JIT_CACHES, **JIT_CACHE_PARENT})
     print(f"profile: {config_relative} on {', '.join(node['name'] for node in nodes['nodes'])}")
     for directory in directories:
-        parent = " (shown only; cache clear does not empty it)" if directory["name"] in JIT_CACHE_PARENT else ""
-        print(f"{directory['name']}: {', '.join(directory['variables'])}={directory['container']}{parent}")
+        if directory["name"] in JIT_CACHE_PARENT:
+            note = " (shown only; cache clear does not empty it)"
+        elif directory.get("read_only"):
+            note = " (read-only lookup root; cache clear does not empty it)"
+        else:
+            note = ""
+        print(f"{directory['name']}: {', '.join(directory['variables'])}={directory['container']}{note}")
     for note in unset:
         print(note)
     for problem in refused:
@@ -1526,7 +1682,9 @@ def command_cache_clear(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
     _, config_relative = cluster_config_path(args)
     selected = list(dict.fromkeys(getattr(args, "only", None) or JIT_CACHES))
-    directories, unset, refused = profile_caches(cluster, {name: JIT_CACHES[name] for name in selected})
+    directories, unset, refused = profile_caches(
+        cluster, {name: JIT_CACHES[name] for name in selected}, include_read_only=False
+    )
     print(f"profile: {config_relative} on {', '.join(node['name'] for node in nodes['nodes'])}")
     for note in unset:
         print(note)

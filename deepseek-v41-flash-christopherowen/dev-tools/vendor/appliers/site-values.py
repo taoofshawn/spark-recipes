@@ -1,5 +1,17 @@
-"""Rewrite the vendored recipe's cluster.json to this site (D-layout: in-repo)."""
-import json, pathlib, sys
+"""Rewrite the vendored recipe's site layer: `config/cluster.json` and `config/site.json`.
+
+Run from the tree root (`upstream/`) after `extract.py` and before the two scope appliers.
+
+The recipe's own values stay as the pin ships them. What is rewritten here is only what is
+true of *this* site: where the checkout lives and which branch is deployed, the head's
+control address, the management interface the control sockets bind to, the ring map's filename,
+the 4 KiB serving shape this host can actually boot, the served name the proxy expects, and the
+host switches (no fan-control module, no steered GLP variant).
+"""
+import json
+import pathlib
+import sys
+
 
 def _write_lf(path, text):
     """Write with LF only: the vendored tree runs on Linux, and a CRLF checkout on this
@@ -8,46 +20,92 @@ def _write_lf(path, text):
     with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
 
+
 REPO_SLUG = "https://github.com/taoofshawn/spark-recipes"
 SUB = "deepseek-v41-flash-christopherowen"
-BRANCH = "adopt-ds41f-inrepo"
-p = pathlib.Path(sys.argv[1])
+BRANCH = "main"
+SOCKETS = "wlP9s9"
+SITE_SHAPE = "tp4-ring-4k"
+
+p = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "config/cluster.json")
 d = json.loads(p.read_text(encoding="utf-8"))
+
+# The lane serves the stock checkpoint only: no steered (GLP) second name and no vector file
+# to download on every node.
 d.pop("glp", None)
-d["host"]["home"] = "/home/sdrew"
+
+# Host switches. `fan_control` is true upstream (its units install the fan-floor module);
+# these nodes have no such module, and 1209's doctor respects the setting for sites that run
+# without fans. `home` stays `$HOME`: it resolves per node from the map's `ssh_user`.
+d["host"]["home"] = "$HOME"
 d["host"]["fan_control"] = False
+
+# Where a node keeps the checkout and what it pulls: this repository, with the vendored app one
+# level down. `cluster sync` refuses a commit that is not published on `branch`.
 d["deployment"] = {
     "launch_enabled": True,
     "repository": REPO_SLUG,
-    # `cluster sync` refuses a commit that is not published on this branch. Until the
-    # recipe is merged, the nodes run the adoption branch; flip this to "main" in the
-    # merge commit (P2-8) or every later sync aborts with
-    # "refusing to deploy <sha>: it is not published on origin/main".
     "branch": BRANCH,
     "path": "{home}/code/spark-recipes/" + SUB + "/upstream",
     "ready_url": "http://127.0.0.1:8000/v1/models",
     "ready_timeout_seconds": 3600,
 }
+
+# The head's control address on this cluster's management network, and a port below the head's
+# ephemeral range (sysctl net.ipv4.ip_local_port_range).
 d["distributed"] = {"master_addr": "10.69.43.170", "master_port": "29520"}
-for k in ("GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"):
-    d["environment"][k] = "wlP9s9"
+
+# This cluster is managed over Wi-Fi: the wired management port is physically down. These
+# choose the control-plane sockets only; the GPUDirect/RoCE traffic uses the ConnectX-7 ports
+# named in the node map.
+for key in ("GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"):
+    d["environment"][key] = SOCKETS
+
 ring = d["shapes"]["tp4-ring"]
-ring["environment"]["NCCL_SOCKET_IFNAME"] = "wlP9s9"
-ring["environment"].pop("NCCL_IB_GID_INDEX", None)
+ring["environment"]["NCCL_SOCKET_IFNAME"] = SOCKETS
+# The map cannot be named `*.local.json` (a tracked one trips the secret scan) and must not be
+# `config/nodes.json` (the three-node default `cluster sync` rewrites).
 ring["nodes_config"] = "config/nodes-ring4.json"
-ring["notes"] += " Site: 2-PF subset (rocep1s0f0/f1), sockets on wlP9s9."
-d["shapes"]["tp4-ring-4k"] = {
+ring["environment"].pop("NCCL_IB_GID_INDEX", None)
+ring["notes"] += (" Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), control sockets on "
+                  + SOCKETS + ".")
+
+# The shape this host boots. Upstream's qualified `tp4-ring` needs the 64 KiB-page kernel plus
+# the out-of-tree memory-saver module; this host runs DGX OS's stock 4 KiB-page kernel without
+# it, which upstream ships as the `tp3-triangle-4k` fallback and documents for four nodes as an
+# externally reported (unqualified) sizing. Same pattern: inherit the base shape, override the
+# host kernel and the sizing. It has no benchmark of its own, so `cluster start` needs
+# `--unqualified-shape`.
+d["shapes"][SITE_SHAPE] = {
     "extends": "tp4-ring",
+    "nodes_config": "config/nodes-ring4.json",
     "host": {"kernel": {"release": "6.17.0-1032-nvidia", "page_size": 4096,
                         "memory_saver_required": False}},
-    "sizing": {"max_model_len": 1048576, "max_num_seqs": 16, "max_num_batched_tokens": 8192,
-               "kv_cache_memory_bytes": 11274289152, "prefix_cache_retention_interval": 8192},
-    "notes": ("site-shawndo: the 2026-10-17 external receipt's sizing (1M ctx / 16 seqs / "
-              "8,192 batched / KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory saver; "
-              "the qualified tp4-ring shape needs the 64 KiB kernel + memory-saver. Unqualified: no "
-              "release benchmark covers this site shape."),
+    "sizing": {
+        "max_model_len": 1048576,
+        "max_num_seqs": 16,
+        "max_num_batched_tokens": 8192,
+        "kv_cache_memory_bytes": 11274289152,
+        "prefix_cache_retention_interval": 8192,
+    },
+    "notes": ("site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, "
+              "8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory "
+              "saver. Unqualified: no release benchmark covers this site shape."),
 }
-d["default_shape"] = "tp4-ring-4k"
-d["serve_args"] = ["deepseek-v41-flash" if a == "deepseek-v4.1-flash" else a for a in d["serve_args"]]
+d["default_shape"] = SITE_SHAPE
+
+# The name the model-name proxy forwards to. Upstream serves `deepseek-v4.1-flash`; clients are
+# configured against the proxy's stable name, so the backend name is this site's.
+d["serve_args"] = ["deepseek-v41-flash" if a == "deepseek-v4.1-flash" else a
+                   for a in d["serve_args"]]
+
 _write_lf(p, json.dumps(d, indent=2) + "\n")
 print("cluster.json rewritten for the in-repo layout")
+
+# The shape this site is cabled as. Upstream git-ignores the file, expecting each operator to
+# create it; our nodes deploy from a git checkout, so it is committed (`git add -f`) or every
+# node would fall back to `default_shape`. 1209 can also hold per-site `set{}` values; this site
+# keeps those in cluster.json (see VENDORED-AT.md, O4).
+site = pathlib.Path("config/site.json")
+_write_lf(site, json.dumps({"shape": SITE_SHAPE}, indent=2) + "\n")
+print(f"wrote {site} (shape {SITE_SHAPE})")

@@ -283,7 +283,7 @@ class MemoryWatch:
 # while every dgx and spaceport node clears < 49.0 C at fan floor 12 well within
 # COOL_TIMEOUT_S.
 COOL_BELOW_C = 49.0
-COOL_TIMEOUT_S = 600.0
+COOL_TIMEOUT_S = 900.0
 COOL_POLL_S = 5.0
 FAN_SERVICE = "dgx-fan-control.service"
 HOTTEST_ZONE_QUERY = "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1"
@@ -596,13 +596,12 @@ BENCH_SHAPE = ("nodes", "transport", "kernel_backend")
 
 def bench_shape(identity: dict) -> dict:
     """The node count, transport and kernel family a report's identity records.
-    None marks a field it does not record; reports from before r6 omit
-    kernel_backend, which then means B12X."""
+    None marks a field it does not record."""
     nodes = (identity.get("topology") or {}).get("nodes")
     return {
         "nodes": len(nodes) if nodes else None,
         "transport": identity.get("transport"),
-        "kernel_backend": identity.get("kernel_backend", kernel_backend.DEFAULT),
+        "kernel_backend": identity.get("kernel_backend"),
     }
 
 
@@ -767,7 +766,8 @@ def suite_reference(args: argparse.Namespace, cluster: dict, nodes: dict, defini
     return path, None
 
 
-def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path) -> int:
+def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path,
+                fan_control: bool) -> int:
     """Run a Sonar suite (config/suites/<name>.json, a Sonar built-in, or a JSON file) on the
     live service under every bench's conditions: the nodes cooled, the fan performance curve
     running, memory and temperatures watched (a breach stops the run), and the deployment's
@@ -826,11 +826,11 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
     try:
         try:
             conditions["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                                               fan_control=fan_control_enabled(cluster))
+                                               fan_control=fan_control)
         except RuntimeError as error:
             print(f"ERROR: cooling failed: {error}")
             return SUITE_REFUSED
-        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control_enabled(cluster))
+        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         missing_curve = fan_curve_problems(conditions["fan_curve"])
         if missing_curve:
             if not args.allow_mismatch and fan_curve_failed(conditions["fan_curve"]):
@@ -891,9 +891,11 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
 
 def command_bench(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
+    # Read once: cooling and the fan curve, here and in a suite run, take this.
+    fan_control = fan_control_enabled(cluster)
     config_path, config_name = cluster_config_path(args)
     if args.suite:
-        return bench_suite(args, cluster, nodes, config_name, config_path)
+        return bench_suite(args, cluster, nodes, config_name, config_path, fan_control)
     try:
         matrix = sonar.module("matrix")
     except sonar.SonarUnavailable as error:
@@ -904,6 +906,8 @@ def command_bench(args: argparse.Namespace) -> int:
     args.max_model_len = int(serve_arg(cluster, "--max-model-len"))
     args.reasoning_off = sonar.REASONING_OFF
     max_seqs = int(serve_arg(cluster, "--max-num-seqs") or 1)
+    if args.concurrency is None:
+        args.concurrency = [c for c in (1, 2, 4, 8, 16, 32) if c <= max_seqs]
     suites = matrix.prepare(args, max_seqs)
     floor_gib = float(cluster["host"]["memguard_gib"]) + 1
 
@@ -994,7 +998,7 @@ def command_bench(args: argparse.Namespace) -> int:
         try:
             records = cool_nodes(
                 nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                fan_control=fan_control_enabled(cluster),
+                fan_control=fan_control,
             )
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed ({phase}): {error}") from error
@@ -1008,11 +1012,10 @@ def command_bench(args: argparse.Namespace) -> int:
     try:
         try:
             report["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below,
-                                           args.cool_timeout, fan_control=fan_control_enabled(cluster))
+                                           args.cool_timeout, fan_control=fan_control)
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed: {error}") from error
-        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"],
-                                              fan_control=fan_control_enabled(cluster))
+        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         save()
         missing_curve = fan_curve_problems(report["fan_curve"])
         if missing_curve:

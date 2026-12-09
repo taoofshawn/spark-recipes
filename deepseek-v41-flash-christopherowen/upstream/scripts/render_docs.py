@@ -320,7 +320,7 @@ def load_suite_directory(suite_dir: Path) -> dict[str, Any]:
     topology = m.group(3) if m else ("tp4" if "tp4" in stem else "tp3")
 
     runs: dict[str, Any] = {}
-    for step_id in ("c16", "c8", "c4", "c1", "poisson"):
+    for step_id in ("c32", "c24", "c16", "c8", "c4", "c1", "poisson"):
         parsed = _parse_run_step(suite_dir / f"{step_id}.json")
         if parsed:
             runs[step_id] = parsed
@@ -332,20 +332,36 @@ def load_suite_directory(suite_dir: Path) -> dict[str, Any]:
     sampled: dict[str, Any] = {}
     sampled_dir = suite_dir.parent / f"{stem}-sampled"
     if sampled_dir.is_dir():
-        for step_id in ("c16", "c8", "c1"):
+        for step_id in ("c32", "c16", "c8", "c1"):
             parsed = _parse_run_step(sampled_dir / f"{step_id}.json")
             if parsed:
                 sampled[step_id] = parsed
 
     stalls: dict[str, Any] = {}
-    for stall_id in ("stall-3", "stall-6", "stall-7", "stall-11", "stall-15"):
+    for stall_id in ("stall-3", "stall-6", "stall-7", "stall-11", "stall-15", "stall-23", "stall-31"):
         parsed_stall = _parse_stall_step(suite_dir / f"{stall_id}.json")
         if parsed_stall:
             stalls[stall_id] = parsed_stall
 
+    c32_dir = suite_dir.parent / f"{stem}-c32"
+    if c32_dir.is_dir():
+        for step_id in ("c32", "c24", "poisson-c32"):
+            parsed = _parse_run_step(c32_dir / f"{step_id}.json")
+            if parsed:
+                runs[step_id] = parsed
+        parsed_c32_sampled = _parse_run_step(c32_dir / "c32-sampled.json")
+        if parsed_c32_sampled:
+            sampled["c32"] = parsed_c32_sampled
+        for stall_id in ("stall-23", "stall-31"):
+            parsed_stall = _parse_stall_step(c32_dir / f"{stall_id}.json")
+            if parsed_stall:
+                stalls[stall_id] = parsed_stall
+
     verdicts = _parse_verdicts_text(suite_dir / "release-table.txt")
     if (single_dir / "release-table.txt").is_file():
         verdicts.extend(_parse_verdicts_text(single_dir / "release-table.txt"))
+    if (c32_dir / "release-table.txt").is_file():
+        verdicts.extend(_parse_verdicts_text(c32_dir / "release-table.txt"))
 
     return {
         "id": stem,
@@ -379,6 +395,14 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
     nodes = len((ident.get("topology") or {}).get("nodes") or [])
     transport = ident.get("transport") or ""
     cfg = ident.get("cluster_config") or ""
+    # A pipeline-parallel run shares its node count and fabric with a tensor-parallel shape: its profile names it.
+    pp = re.search(r"(pp\d+-tp\d+-(?:ring|switched))(?:-dev)?\.json$", cfg) or re.search(
+        r"-(pp\d+)(tp\d+)(ring|switched)$", stem
+    )
+    if pp:
+        return "-".join(pp.groups())
+    if transport == "oneshot-pp2-ring4":
+        return "pp2-tp2-ring"
     if transport == "local" or nodes == 1 or stem.endswith("-tp1"):
         return "tp1"
     if nodes == 2 or stem.endswith(("-direct2", "-switched2")):
@@ -403,7 +427,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
     stem = path.stem
     m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4))?$",
+        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4|pp\d+tp\d+(?:ring|switched)))?$",
         stem,
     )
     date_str = m.group(1) if m else ""
@@ -415,16 +439,22 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     decode: dict[str, dict[str, Any]] = {}
     for style in ("prose", "code"):
         by_conc: dict[str, Any] = {}
-        for c in (1, 2, 4, 8, 16):
+        for c in (1, 2, 4, 8, 16, 32):
             row = decode_pts.get(f"{style}-c{c}")
             if not isinstance(row, dict):
                 continue
-            tps_obj = row.get("tps")
+            # Decode is counted from the first token wherever the run recorded that window; the wait
+            # for the first token is its own figure (ttft_s). Runs older than the window keep the
+            # whole-request rate and say so.
+            window_obj = row.get("decode_window_tps")
+            from_first_token = _stat_mean(window_obj) is not None
+            tps_obj = window_obj if from_first_token else row.get("tps")
             tps_mean = _stat_mean(tps_obj)
             if tps_mean is None:
                 continue
             entry: dict[str, Any] = {
                 "concurrency": c,
+                "from_first_token": from_first_token,
                 "tps": round(tps_mean, 2),
                 "ci95_pct": round(float(tps_obj["ci95_pct"]), 2)
                 if isinstance(tps_obj, dict) and tps_obj.get("ci95_pct") is not None
@@ -466,7 +496,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
                 "code": {"tps": round(c1["tps"], 1), "requests": c1.get("n")},
             }
         runs["c1"] = run1
-    for c in (2, 4, 8, 16):
+    for c in (2, 4, 8, 16, 32):
         k = f"c{c}"
         if k not in prose_dec:
             continue
@@ -505,6 +535,8 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
         "id": stem,
         "path": f"manifests/benchmarks/{path.name}",
         "kind": "bench",
+        "decode_from_first_token": bool(decode)
+        and all(e["from_first_token"] for by_conc in decode.values() for e in by_conc.values()),
         "date": date_str,
         "release": release_name,
         "shape": _benchmark_shape(stem, ident),
@@ -518,7 +550,12 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     }
 
 
-def _load_shape_memory(bench_ref: str | None, override_raw: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _load_shape_memory(
+    bench_ref: str | None,
+    override_raw: dict[str, Any] | None = None,
+    startup_guard_gib: float = 5.0,
+    steady_guard_gib: float = 3.0,
+) -> dict[str, Any] | None:
     if not bench_ref:
         return None
     if isinstance(override_raw, dict) and override_raw:
@@ -559,8 +596,8 @@ def _load_shape_memory(bench_ref: str | None, override_raw: dict[str, Any] | Non
         "worker_max_available_gib": worker_max,
         "cluster_min_available_gib": cluster_min,
         "max_swap_growth_gib": max_swap,
-        "headroom_above_startup_guard_gib": round(cluster_min - 5.0, 2),
-        "headroom_above_steady_guard_gib": round(cluster_min - 3.0, 2),
+        "headroom_above_startup_guard_gib": round(cluster_min - startup_guard_gib, 2),
+        "headroom_above_steady_guard_gib": round(cluster_min - steady_guard_gib, 2),
     }
 
 
@@ -581,7 +618,7 @@ def collect_manifest_data() -> dict[str, Any]:
     suites: list[dict[str, Any]] = []
     suites_by_path: dict[str, dict[str, Any]] = {}
     for suite_dir in sorted((ROOT / "manifests/suites").iterdir()):
-        if not suite_dir.is_dir() or suite_dir.name.endswith(("-sampled", "-single-stream")):
+        if not suite_dir.is_dir() or suite_dir.name.endswith(("-sampled", "-single-stream", "-c32")):
             continue
         parsed = load_suite_directory(suite_dir)
         suites.append(parsed)
@@ -616,6 +653,7 @@ def collect_manifest_data() -> dict[str, Any]:
                 "name": shape_name,
                 "default": shape_name == cluster.get("default_shape"),
                 "nodes": int(entry["nodes"]),
+                "pipeline_parallel_size": int(entry.get("pipeline_parallel_size") or 1),
                 "transport": entry["fabric"]["transport"],
                 "kernel_release": resolved["host"]["kernel"]["release"],
                 "page_size_bytes": int(resolved["host"]["kernel"]["page_size"]),
@@ -631,9 +669,13 @@ def collect_manifest_data() -> dict[str, Any]:
                 "kv_cache_gib": _format_gib(int(entry["sizing"]["kv_cache_memory_bytes"])),
                 "prefix_cache_retention_interval": int(entry["sizing"]["prefix_cache_retention_interval"]),
                 "kv_capacity": kv,
+                "startup_memguard_gib": float(resolved["host"]["startup_memguard_gib"]),
+                "steady_memguard_gib": float(resolved["host"]["memguard_gib"]),
                 "memory": _load_shape_memory(
                     bench_ref,
                     (promoted_manifest.get("capacity", {}).get(shape_name) or {}).get("memory"),
+                    startup_guard_gib=float(resolved["host"]["startup_memguard_gib"]),
+                    steady_guard_gib=float(resolved["host"]["memguard_gib"]),
                 ),
                 "benchmark_reference": bench_ref,
                 "qualified_release": qualified_release,
@@ -652,7 +694,16 @@ def collect_manifest_data() -> dict[str, Any]:
                 "name": key,
                 "kind": item.get("kind"),
                 "upstream": item.get("upstream"),
-                "version": item.get("version") or item.get("release_tag") or item.get("tag"),
+                "version": (
+                    item.get("version")
+                    or item.get("release_tag")
+                    or item.get("tag")
+                    or (
+                        item.get("tracking_ref", "").rsplit("/", 1)[-1].lstrip("v").split("-", 1)[0]
+                        if key == "nccl" and item.get("tracking_ref")
+                        else None
+                    )
+                ),
                 "revision": item.get("revision") or item.get("source_revision"),
                 "patch_series": series,
                 "patch_count": patch_count,
@@ -885,7 +936,14 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Sources",
-            f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`), TileLang {tl_u['version']} ({tl_u['patch_count']} patches), TileKernels {tk_u['version']} ({tk_u['patch_count']} patch), sparknet {sn_u['version']} ({sn_u['patch_count']} {'patch' if sn_u['patch_count'] == 1 else 'patches'}), NCCL 2.30.7 ({nccl_u['patch_count']} {'patch' if nccl_u['patch_count'] == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, vLLM 0499, `VLLM_PLUGINS` empty)",
+            (
+                (
+                    f"Canonical `vllm-project/vllm` `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`) + `packages/spark_ds41`"
+                    if "vllm-project/vllm" in (vllm_u.get("upstream") or "")
+                    else f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`)"
+                )
+                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}), TileKernels {tk_u['version']} ({tk_u['patch_count'] or 0} {'patch' if (tk_u['patch_count'] or 0) == 1 else 'patches'}), sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}), NCCL {nccl_u.get('version') or '2.30.7'} ({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
+            ),
         ),
         (
             "Image",

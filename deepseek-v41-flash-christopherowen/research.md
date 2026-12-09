@@ -799,7 +799,131 @@ executed on the nodes; the lane still serves 1120.
 
 ---
 
-## Open items — the live list (updated 2026-12-06)
+## 2026-12-09 — re-vendor to `spark-ds41f-1209` (tree + docs only; nothing built, nothing booted)
+
+**what:** moved the pin from `spark-ds41f-1126` (`890f8654`) to **`spark-ds41f-1209`**
+(`dd884172`, annotated tag, 2026-12-09), rebuilt the vendored tree from the 1209 release lock
+(closure-only, 1,085 files), re-applied the site layer, and updated the divergence doc,
+`site/lane.env`, `site/FROM-ZERO.md` and the re-vendor tooling. **No build, no `cluster sync`, no
+boot, no container touched** — the lane still serves `spark-ds41f:1120` from the 1120 tree, and
+`cluster start`'s read-only plan still reports that container running on the head.
+
+**why now:** `spark-ds41f-1209` was published at 06:40Z today. It is not an incremental tag: it
+rebases the deployment off upstream's 742-patch integration fork onto canonical
+`vllm-project/vllm` and moves the Spark runtime into a standalone wheel. Waiting does not make
+that smaller, and every doc claim about 1126 was already static-only (P6 never ran).
+
+*Upstream delta, 1126 → 1209:* **343 commits**, five candidate rounds (`candidate-75` …
+`candidate-81`), one release. What changes for this lane:
+
+| area | 1126 | 1209 |
+|---|---|---|
+| serving source | `local-inference-lab/vllm` `19f2c20e` (integration branch), **742** patches | canonical `vllm-project/vllm` `de7cf7f8cb5d`, **19** seam patches (`patch_head ebbddec2`, tree `84401625`) |
+| Spark runtime | inside the vLLM tree | standalone `packages/spark_ds41` 0.1.0 wheel (tree `f35e4da7`) — **new vendored tree** |
+| base image | `vllm-openai:nightly-af1c0149…` | `vllm-openai@sha256:9e55ab45…` (`cu135-nightly`: CUDA 13.5.37, Python 3.14.10, PyTorch 2.16, CuTe DSL 4.8) |
+| TileLang | 0.1.15 + 4 patches (tree `741806c7`) | v0.1.16 + **14** (tree `272ad5ca`) |
+| NCCL | 2.30.7-1 + adaptive patches (tree `6af10aa7`) | **2.32.3-1** + 4 (tree `bae6b6ad`) |
+| sparknet | v0.6.0, no local patches — we added S1 | v0.6.0 + **2** patches, incl. event-driven futex parking (tree `c30a397d`) |
+| image labels | 5 | **6** (adds `spark_ds41.tree`) |
+| shapes | 16, incl. `tp3-triangle-4k` | same 16 — **still no `tp4-ring-4k`** |
+| model | `1bae0e10` | unchanged (0 weight movement) |
+
+**headline: S1 retires.** Upstream's `candidate-81/sparknet/0001` — *"RoCE proxy: event-driven
+futex parking and host wake-on-work"*, released inside the 1209 lock — is their implementation of
+the same idle-parking change we carried as `0004` from 1126 (measured here at −19.6 W four-node,
+−5.1 %). `0002` adds a large-prefill poll-busy mode we never had. So the tree now ships the
+lock's sparknet entry **verbatim** (`patch_count 2`, `expected_tree c30a397d`), and three of the
+ten 1126 divergences disappear mechanically: the sparknet series edit, the `upstreams.lock.json`
+re-pin and the source-manifest re-pin (C2/C3 in the old README). `SPARKNET_ROCE_WFE*` do not exist
+in v0.6.0; the release carries `SPARKNET_ROCE_HOST_WAKE=1`, `…_IDLE_SPIN_MS=25`,
+`…_PREFILL_POLL_BUSY=1`.
+
+**the site layer shrinks, and four older divergences retire with it.** At leaf level
+`config/cluster.json` now differs from the pin in **32 values** (was 39): 11 changed values, the
+absent `glp` block (9), `host.fan_control` (1) and the `tp4-ring-4k` shape (11). What went away
+and why:
+
+| 1126 divergence | 1209 | why |
+|---|---|---|
+| `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,…` on the 4 KiB shape | **dropped** — both shapes inherit `garbage_collection_threshold:0.6` | 1209 pre-sizes its contiguous (Order-13) CUDA pools for every shape; upstream's own 4 KiB shape (`tp3-triangle-4k`) carries no override, and the 1126 reason (engine skipped the contiguous path on non-64 KiB pages, replacement only in the closed #1348) no longer applies |
+| container cpuset `5-9,15-19` | **adopted upstream's `0-9,15-19`** | 1209 pins its NCCL proxy threads to cores `0-4` (`NCCL_PROXY_CPUSET`); our narrower set would deny that pin. The H1 3.0 GHz cap still covers exactly `cpu5-9,15-19` |
+| `SPARKNET_ROCE_WFE`, `…_SLICE_US`, `…_DRAIN_US` | **gone** — the lock's `HOST_WAKE`/`IDLE_SPIN_MS`/`PREFILL_POLL_BUSY` instead | v0.6.0 has no WFE code; re-adding the knobs would be dead configuration |
+| `NCCL_IB_GID_INDEX` absent (upstream had `3`) | **both absent** — 1209 discovers each HCA's IPv4 RoCE v2 GID from the map's `roce_subnets` | upstream reached the same conclusion we did; nothing left to differ |
+| — (new) | follows upstream: `NCCL_LL128_BUFFSIZE` removed | dead config while `NCCL_PROTO=^LL128` |
+
+Kept, re-derived on the new base: deployment path/repository/branch, `distributed` head and port,
+the three socket interfaces on `wlP9s9`, `nodes_config=config/nodes-ring4.json`,
+`default_shape=tp4-ring-4k`, the served name `deepseek-v41-flash`, `host.fan_control=false`, the
+absent `glp` block, the base-shape note, and the `tp4-ring-4k` shape itself — same receipt sizing
+(1M ctx / 16 seqs / 8,192 batched / KV 10.5 GiB) on `extends: tp4-ring`, overriding only
+`host.kernel` (4 KiB page, no memory saver) and `sizing`. **We deliberately did not adopt** the
+1209 `tp4-ring`'s larger pool (32 seqs / 16.5 GiB): that sizing is qualified on 64 KiB pages with
+the memory saver, and our 10.5 GiB figure is the one an external site measured on our exact
+kernel. Note upstream's `docs/memory-profiles.md` still prints the old 16 seqs / 10.5 GiB row
+while `config/cluster.json` says 32 / 16.5 — trust the JSON, the docs lag there.
+
+**verified statically** (both pins committed into stand-in repositories under WSL, since the CLI
+imports `fcntl`):
+
+| check | result |
+|---|---|
+| `bin/spark doctor` | `configuration OK` on the 1209 tree *and* on the 1126 tree, same stand-in layout |
+| `render spark-0f0b`, 1126 → 1209, diffed line by line | the launch changes **exactly**: image tag, `--cpuset-cpus=0-9,15-19`, `NCCL_PROXY_CPUSET=0-4`, `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6` (was expandable), `NCCL_LL128_BUFFSIZE` gone, the three sparknet parking knobs, `VLLM_IDLE_BURST_COALESCE_MS`/`…_QUIET_MS`, `VLLM_SHARE_PYNCCL_COMMS`, and `copy_drafts_max_drafts:31` + `adaptive_verification_c1_concave:true` from the base shape's `speculative`. **Identical**: model path, 1M ctx, 16 seqs, 8,192 batched, KV 11,274,289,152 B, capture ladder to 96, drafts 5, row cost 0.035, gpu-mem util 0.82, renderer workers 8, sockets, HCA map, subnets, master addr/port, served name, engram mode. |
+| `cluster start` plan (`--cluster-config config/cluster.json`, no `--apply`) | `4 nodes, TP4, context 1,048,576, KV 10.5 GiB, image spark-ds41f:1209`; live state read-only: head still runs `spark-ds41f:1120` |
+| tree identity vs the pin | 1,089 pin files: **1,084 byte-identical**, 3 edited (`config/cluster.json`, `spark_ds41f/{config,cluster}.py`), 2 added (`config/nodes-ring4.json`, `config/site.json`); plus our `VENDORED-AT.md` = 1,090 tracked |
+| CR bytes / modes | 0 CR-bearing text files; **130/130** executable files match the pin (the 1126 tree had 99 helper scripts at `100644` — fixed tree-wide this time) |
+| vendored-closure completeness | every repo-relative path literal in `spark_ds41f/` and `scripts/` resolves in the new tree; the only misses are site-created node maps/`site.json` and `manifests/{baselines,benchmarks}`, which the 1126 tree also did not carry and the code treats as optional |
+
+**not verified — needs the sparks** (this is the boundary of this change): `build prepare` /
+`build check` / `build image` (new base-image pull, the `packages/spark_ds41` wheel, six labels),
+`cluster sync`, `cluster start`, every gate, the KV headroom at 10.5 GiB on the new runtime, and
+whether the 4 KiB shape needs anything the 1209 4 KiB path does not provide.
+
+**spark-side checklist, in order** (after the owner promotes `dev` → `main`):
+
+1. On each node: `git pull --ff-only` (the recipe pins `main`); confirm `git status` clean.
+2. Head: `cd upstream && python3 bin/spark build prepare`. Expect the **lock's own** numbers with
+   no local series edit: `vllm 19 / ebbddec2 / 84401625`, `tilelang 14 / 272ad5ca`,
+   `nccl 4 / bae6b6ad`, `sparknet 2 / c30a397d`, `spark_ds41 f35e4da7`. A sparknet `patch_count`
+   that is not 2 means S1 leaked back in.
+3. `build check`; `build image --apply` (lane down, ≥64 GiB free memory, docker.io reachable —
+   the base image is a fresh several-GB pull, then the wheel compiles); `build distribute --apply`.
+4. `docker image inspect` → the six labels must equal `site/lane.env` `EXPECTED_LABELS`.
+5. `./bin/start.sh --dry-run` (the drift check now expects image `spark-ds41f:1209` and the same
+   shape), then `./bin/start.sh`.
+6. First boot, watch for: the new hugepage sweep in `defragment_buddy_memory` (2 MiB pass first,
+   best-effort), the per-rank kernel-agreement check, `still starting after Nm` progress lines,
+   the allocator path (no `expandable_segments` any more), NCCL proxy threads on cores 0–4, and
+   sparknet host-wake engaging. Record MemAvailable through a 993K prefill; 10.5 GiB of KV on
+   this runtime is the one number that has no receipt yet.
+7. Gates G1–G9 as before, plus the 993K-token prefill. Rollback: the 1120 image and the previous
+   `main` commit stay in place until the gates pass.
+
+**gotchas found while re-vendoring:**
+
+- `git add` on this Windows workstation records every file `100644`; `bin/spark` and the executed
+  scripts then fail with `Permission denied` on a node. Restore the pin's modes with
+  `git update-index --chmod=+x` for **all 130** paths (`extract.py` prints them), then check
+  `git ls-files -s`.
+- Verify the CLI in WSL or on a node, never with a Windows Python (`fcntl`). WSL's `/tmp` is a
+  tmpfs that is cleared when the instance stops — do the stand-in work under `/var/tmp` in one
+  invocation.
+- `extract.py` streams through `git archive`, which preserves modes and applies no line-ending
+  conversion here; do not replace it with `cat-file --batch` writes (the 1126 pass lost modes
+  that way) and never copy the tree with a text-mode tool.
+- The 1209 tree's `docs/` and `config/` disagree on `tp4-ring`'s sizing (see above); and
+  `manifests/sources/2026-11-26-…-source.json` is upstream's own file again, so the old "modified"
+  row is now byte-identical.
+
+**files:** `upstream/**` (replaced tree), `upstream/VENDORED-AT.md` (rewritten for the pin),
+`site/lane.env` (pin, image, six labels, retired divergences), `site/FROM-ZERO.md` (build inputs,
+labels, new start checks), `README.md` (counts, divergence tables, the 1209 section),
+`dev-tools/vendor/{README.md,closure/extract.py,appliers/{site-values.py,verify-vendor.sh}}`,
+this entry. Branch `dev`; prod still runs the 1120 tree until the owner promotes.
+
+---
+
+## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
 `.research/` is gitignored scratch holding only regenerable working data (the 1126 closure lists,
@@ -811,9 +935,10 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1126 re-vendor** | committed (2026-12-02) and on both branches; `doctor` → `configuration OK` on a clean checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120`; every 1126 claim in the docs is static verification until P6 (`build prepare --lock` must print `fbcea6997275` / `402482c637fd`, then build → distribute → `./bin/start.sh` → gates) |
-| **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`): `doctor` OK, `render spark-0f0b` byte-identical | nothing left to verify statically; the 1126 boot (P6) exercises it |
-| **`site.json` `set{}` migration** (R2) | **blocked at this pin** — `set{}` is post-1126 (`50aa26a` is not in `890f8654`; 1126's docs cover the shape only) | adopt it in the same change as the next re-vendor, then move `master_addr`, `home`, `deployment.*` and socket names |
+| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120` from the 1120 tree. Every 1209 claim in the docs is static verification until the checklist in the 12-09 entry runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → distribute → `./bin/start.sh` → gates |
+| **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
+| **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
+| **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |
 | branch split | `main` = filtered export (recipe + `upstream/` + `site/fabric/` + proxy); `research.md` and `site/bench/**` are **dev-only** | the divergence table in `README.md` ships on both branches; the receipts behind it exist only on `dev` |
 
 ### Outside this repo — host, owned by `ansible-sparks`
@@ -849,8 +974,8 @@ the decisions — or in this file.
 
 | item | action |
 |---|---|
-| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **The next release is imminent** (benching started 2026-12-01; `candidate-78` qualification in flight, #1360): re-check at the tag, do not chase `main`. If a WFE wait ever lands upstream, prefer theirs and retire S1 |
-| `main` since 1126 | rechecked 2026-12-06: 49 commits, host tooling + docs + tests only, no image or serve-arg change. #1348 (4 KiB contiguous pool) is **closed unmerged** — that is what keeps leaf 7 |
+| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **1209 shipped 2026-12-09 and is the pin**; the next release is not announced. No WFE wait landed upstream — theirs is the futex parking in sparknet v0.6.0, and S1 retired into it |
+| `main` since 1209 | 6 commits (tip `235d3359`), all documentation/site polish from the same day, no build or serve input. Nothing to re-pin |
 | issues **#1356** and **#1036** | both open engine-kill faults (see the table above). Re-read before any boot, bench or endpoint-probe window |
 | forum `t384438` | read before any re-pin; external 4 KiB receipts and the next-release announcements appear there |
 | HF checkpoint `…-1017` | head is `08c8657f` "Add chat template" (2026-11-10) against our pinned `1bae0e10`; upstream 1126 is also on `1bae0e10`, so nothing to do until a re-vendor changes the renderer |

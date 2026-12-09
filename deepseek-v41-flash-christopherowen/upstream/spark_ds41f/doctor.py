@@ -60,31 +60,109 @@ def without_missing_glp(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
     differ), so only the stock name is served. A file that is present but differs from the
     pinned one stays an error (node_glp_problems).
     """
-    source = cluster_recipe.glp_file(cluster)
-    if source is None or not nodes.get("nodes"):
-        return cluster, []
-    path = host_path(cluster, source)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-e", path), nodes["nodes"]))
-    missing = [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+    path, missing = glp_missing(cluster, nodes)
     if not missing:
         return cluster, []
+    return cluster_recipe.without_glp(cluster), [glp_not_installed(cluster, path, missing)]
+
+
+def glp_not_installed(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a site that serves without the steering file."""
     steered = cluster["glp"]["served_model_name"]
     stock = ", ".join(name for name in served_model_names(cluster) if name != steered)
-    return cluster_recipe.without_glp(cluster), [Warn(
+    return Warn(
         f"GLP steering file is not installed on {', '.join(missing)} ({path}): the cluster serves "
         f"{stock} only, and a request for {steered} is refused as an unknown model. To serve it "
         f"too, on each of those nodes run {cluster_recipe.glp_download(cluster)} "
         "(docs/setup.md, section 5), then start again"
-    )]
+    )
+
+
+def glp_missing(cluster: dict, nodes: dict) -> tuple[str, list[str]]:
+    """The ``glp`` file's path on a node and the nodes that lack it; none without the block.
+    A node that cannot be reached is left to the checks that report it."""
+    source = cluster_recipe.glp_file(cluster)
+    if source is None or not nodes.get("nodes"):
+        return "", []
+    path = host_path(cluster, source)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-e", path), nodes["nodes"]))
+    return path, [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+
+
+def engine_steered(cluster: dict, nodes: dict) -> bool:
+    """Whether the running engine was started with the profile's ``glp`` block: every
+    running serving container carries the steering variable. Ranks that differ are not
+    such an engine, and the comparison with the profile reports them."""
+    def steered(node: dict) -> bool | None:
+        result = run_ssh(nodes, node, "docker", "inspect", "--format",
+                         "{{.State.Running}} {{json .Config.Env}}", cluster["container"]["name"])
+        running, _, environment = result.stdout.strip().partition(" ")
+        if result.returncode or running != "true":
+            return None
+        try:
+            variables = json.loads(environment) or []
+        except ValueError:
+            return None
+        return any(str(variable).startswith(cluster_recipe.STEER_PATH + "=") for variable in variables)
+
+    found = [answer for answer in map(steered, nodes["nodes"]) if answer is not None]
+    return bool(found) and all(found)
+
+
+def steered_without_file(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a steering file that went missing under an engine that loaded it."""
+    steered = cluster["glp"]["served_model_name"]
+    stock = ", ".join(name for name in served_model_names(cluster) if name != steered)
+    return Warn(
+        f"GLP steering file is no longer on {', '.join(missing)} ({path}), and the running engine "
+        f"was started with it: the vector is loaded and {steered} is still served beside {stock}, "
+        f"so nothing is wrong with the engine. The next start would serve {stock} only. To keep "
+        f"{steered}, on each of those nodes run {cluster_recipe.glp_download(cluster)} "
+        "(docs/setup.md, section 5) before that start"
+    )
+
+
+def uniform_kernel_line(kernels: dict[str, tuple[str, int | None]], profile: dict | None) -> str:
+    """One line for ``doctor --live``: the kernel every node runs, or which nodes run which."""
+    groups: dict[tuple[str, int | None], list[str]] = {}
+    for name, running in kernels.items():
+        groups.setdefault(running, []).append(name)
+
+    def text(running: tuple[str, int | None]) -> str:
+        release, page = running
+        return release + (f", {page}-byte pages" if page else "")
+
+    if len(groups) != 1:
+        return "kernel: " + "; ".join(f"{text(running)} on {', '.join(names)}" for running, names in groups.items())
+    (running, names), = groups.items()
+    release, page = running
+    wanted = (profile or {}).get("release")
+    note = ""
+    if wanted:
+        qualified = release == wanted and page in (None, profile.get("page_size"))
+        note = " (the qualified kernel)" if qualified else f" (not qualified here; the profile's is {wanted})"
+    return f"kernel: {text(running)} on all {len(names)} nodes{note}"
+
+
+def glp_line(profile: dict, missing: list[str], verified: list[str], total: int) -> str | None:
+    """One line for ``doctor --live`` on the profile's steering file where it is in place.
+    None without a ``glp`` block, and where a node lacks the file: the warning for that
+    names the nodes and the fix, and a line beside it would say the same again."""
+    if not profile.get("glp") or missing or not verified:
+        return None
+    name = profile["glp"]["file"]
+    where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
+    return f"GLP: {name} with the pinned sha256 on {where}"
 
 
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
-    The driver binds NVIDIA's P4242 board only. Sites on other GB10 boards set
-    host.fan_control false: doctor then records the absence instead of erroring,
-    and benchmarks skip the curve instead of refusing to measure.
+    The driver matches board P4242 and binds only where the EC answers as the
+    firmware it was validated on does. A site whose units it refuses, or one on
+    another GB10 board, sets host.fan_control false (config/site.json): doctor then
+    says nothing about its absence, and benchmarks cool without it.
     """
     return cluster.get("host", {}).get("fan_control", True) is not False
 
@@ -285,8 +363,13 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 
     if shape_str and stem:
         ref = _qualified_reference(cluster, shape_str, stem)
+        if ref is not None and ref.get("glp") and not cluster.get("glp"):
+            # A site without the GLP file serves the stock name alone (without_missing_glp
+            # says so once); the steered name and its variables are then not drift.
+            ref = cluster_recipe.without_glp(ref)
         if ref is not None:
-            ignored = _RENDERED_ENV_KEYS | checked_keys
+            # The socket interface names are the site's own (config/site.json), not drift.
+            ignored = _RENDERED_ENV_KEYS | checked_keys | set(cluster_recipe.SITE_ENVIRONMENT_KEYS)
             actual_env = {
                 str(k): str(v)
                 for k, v in env.items()
@@ -314,14 +397,54 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 CONTAINER_KEYS = frozenset(("name", "image", "expected_labels", "docker_run_args", "mounts"))
 
 
+def site_environment_problems(cluster: dict, nodes: dict, settings: dict) -> list[str]:
+    """Socket interfaces the site names (``set.environment`` of ``config/site.json``) that a
+    node would not be started with.
+
+    A node map entry's ``management_interface`` is per node, and where an entry names one
+    the topology renders it in place of the profile's three ``*_SOCKET_IFNAME`` values. A
+    site value that differs would be accepted, copied to every node and then do nothing.
+    """
+    named = {key: value for key, value in settings.get("environment", {}).items()
+             if key in cluster_recipe.SITE_SOCKET_ENVIRONMENT_KEYS}
+    overridden: dict[tuple, list[str]] = {}
+    for node in nodes.get("nodes", []) if named else []:
+        rendered = topology.node_environment(cluster, node)
+        # NCCL takes an exact interface name as ``=name``.
+        lost = tuple((key, value, rendered.get(key, "").lstrip("=")) for key, value in sorted(named.items())
+                     if rendered.get(key, "").lstrip("=") != value)
+        if lost:
+            overridden.setdefault((lost, node.get("management_interface")), []).append(node["name"])
+    problems = []
+    for (lost, interface), names in overridden.items():
+        wanted = ", ".join(f"{key}={value}" for key, value, _ in lost)
+        cause = (f"the node map names management_interface {interface} there, which is per node and "
+                 f"takes the place of the site value. Change management_interface in the node map, or "
+                 f"remove the value from {cluster_recipe.SITE_FILE}" if interface else
+                 "the shape's topology renders its own value. Remove the value from "
+                 f"{cluster_recipe.SITE_FILE}")
+        problems.append(
+            f"{cluster_recipe.SITE_FILE} sets {wanted}, but {', '.join(names)} would start with "
+            f"{', '.join(dict.fromkeys(got or 'none' for _, _, got in lost))}: {cause}")
+    return problems
+
+
 def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
     problems: list[str] = topology.problems(cluster, nodes)
+    if not problems:
+        problems.extend(site_environment_problems(cluster, nodes, cluster_recipe.site_settings(ROOT)))
     problems.extend(kernel_backend.problems(cluster))
     capture_errors, capture_warnings = cluster_recipe.capture_problems(cluster)
     problems.extend(capture_errors)
     problems.extend(Warn(warning) for warning in capture_warnings)
     problems.extend(qualified_recipe_problems(cluster, nodes, upstreams))
     problems.extend(benchmark_reference_problems(cluster, nodes))
+    if "VLLM_DS41_CED_REPLAY_WINDOW" in cluster.get("environment", {}):
+        problem = cluster_recipe.ced_replay_window_problem(
+            cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"]
+        )
+        if problem:
+            problems.append(problem)
     if cluster.get("promoted_baseline") != upstreams.get("generated_from_baseline"):
         problems.append("cluster and upstream locks name different baselines")
     # A key no command reads is a setting that silently does nothing: an arm that names
@@ -465,6 +588,7 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         elif sha256(candidate) != wanted:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
+    problems.extend(drafter_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
 
@@ -622,6 +746,15 @@ HOST_FACTS_QUERY += r"""printf 'buddy=%s\n' "$(awk '{
 } END {for (i = 0; i <= top; i++) printf "%s%s", free[i] + 0, (i < top ? "," : "")}' /proc/buddyinfo 2>/dev/null)"
 printf 'page_kb=%s\n' "$(( $(getconf PAGESIZE) / 1024 ))"
 printf 'gpu_apps=%s\n' "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c .)"
+"""
+# The kernel's NTP status word (adjtimex with no modes set only reads; STA_UNSYNC is bit 6
+# of the int at byte 40 of struct timex) and the names of the hardware clock devices.
+# The names are sysfs strings: nothing here reads a hardware clock.
+HOST_FACTS_QUERY += r"""printf 'kernel_clock=%s|%s\n' "$(python3 -c 'import ctypes
+b = ctypes.create_string_buffer(256)
+print("" if ctypes.CDLL(None).adjtimex(b) < 0 else (int.from_bytes(b.raw[40:44], "little") >> 6) & 1)' 2>/dev/null)" "$(for r in /sys/class/rtc/rtc*; do
+  [ -e "$r/name" ] && awk '{print $1}' "$r/name"
+done | paste -sd, -)"
 """
 
 
@@ -958,6 +1091,42 @@ def nvme_coalescing_warnings(node_name: str, facts: dict[str, str]) -> list[str]
     return warnings
 
 
+HARDWARE_CLOCK_FIX = "sudo scripts/configure-time-sync"
+
+
+def hardware_clock_write_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
+    """The kernel's periodic hardware clock write, which this site keeps off.
+
+    While an NTP daemon reports the clock synchronised (STA_UNSYNC clear), the kernel
+    copies the system time into the hardware clock (CONFIG_RTC_SYSTOHC): once just
+    after the first sync of a boot, then every 11 minutes. On a GB10 that write is an
+    embedded-controller command (UEFI SetTime, EC 05 02) on the same mailbox the fan
+    and thermal traffic uses, with no lock between the two. A collision can stop the
+    controller publishing the SoC's power limits, and the GPU then runs at about
+    600 MHz until AC power is removed: the GB10 clock latch (docs/recovery.md).
+    systemd-timesyncd, the DGX OS default, always arms the write; chrony without
+    rtcsync keeps the time and leaves STA_UNSYNC set. A node with no hardware clock
+    device has nothing to write. This is a warning: the write is a risk at every
+    sync, not a fault now.
+    """
+    value = facts.get("kernel_clock")
+    if value is None:
+        return []
+    unsync, _, devices = value.partition("|")
+    if not devices:
+        return []
+    if unsync not in ("0", "1"):
+        return [Warn(f"{node_name}: cannot read the kernel's NTP status (adjtimex through python3)")]
+    if unsync == "1":
+        return []
+    return [Warn(
+        f"{node_name}: the kernel writes the hardware clock ({devices}) at every NTP sync and "
+        "every 11 minutes after; on a GB10 that write can collide with fan and thermal "
+        "traffic in the embedded controller and latch the GPU clock until AC power is "
+        f"removed (docs/recovery.md); run {HARDWARE_CLOCK_FIX}"
+    )]
+
+
 def wireless_warnings(
     node_name: str,
     facts: dict[str, str],
@@ -1030,7 +1199,9 @@ def lldpd_warnings(node_name: str, facts: dict[str, str], cabled: bool = True) -
     ]
 
 
-FAN_CONTROL_VERSION = "0.1.4"
+FAN_CONTROL_VERSION = "0.1.5"
+# The driver logs under its own name, with hyphens; the module's name has underscores.
+FAN_CONTROL_REFUSAL_LOG = "sudo dmesg | grep -i dgx-ec"
 FAN_CONTROL_UPGRADE = ("https://github.com/christopherowen/dgx-spark-fan-control/blob/"
                        f"v{FAN_CONTROL_VERSION}/docs/maintenance.md")
 
@@ -1064,7 +1235,7 @@ def fan_control_problems(node_name: str, facts: dict[str, str],
         return [
             Warn(
                 f"{node_name}: DKMS dgx-spark-fan-control is {installed} for {kernel}, and this recipe "
-                f"uses {FAN_CONTROL_VERSION}; upgrade from a checkout at v{FAN_CONTROL_VERSION} "
+                f"uses {FAN_CONTROL_VERSION}; upgrade with scripts/install-fan-control between jobs "
                 f"({FAN_CONTROL_UPGRADE})"
             )
         ]
@@ -1079,8 +1250,12 @@ def fan_control_problems(node_name: str, facts: dict[str, str],
     if facts.get("fan_cooling_device") != "1":
         return [
             Warn(
-                f"{node_name}: dgx_ec_fan_control is loaded but its dgx_ec_fan_floor cooling device "
-                "is missing (the driver refused it at probe; see dmesg)"
+                f"{node_name}: dgx_ec_fan_control is loaded, but the driver refused this unit at probe "
+                "and registered no dgx_ec_fan_floor cooling device. It binds only where the EC answers "
+                "as the firmware it was validated on does; the kernel log names the check that failed "
+                f"({FAN_CONTROL_REFUSAL_LOG}). Installing it again does not change that. Serving does "
+                "not need fan control and bench cools without it: to run this site without it, set "
+                "host.fan_control to false under set in config/site.json"
             )
         ]
     if facts.get("fan_service") == "absent":
@@ -1521,12 +1696,28 @@ def running_image_problems(cluster: dict, images: dict[str, dict]) -> list[str]:
     return problems
 
 
-def live_doctor(cluster: dict, nodes: dict) -> list[str]:
-    """Findings about the live cluster: errors, and Warn for the minor ones."""
+def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> list[str]:
+    """Findings about the live cluster: errors, and Warn for the minor ones.
+
+    ``notes`` collects what the checks read and found in order (the kernel the nodes run,
+    the steering file): a fleet that conforms says so instead of saying nothing.
+    """
     site_problems = site_node_problems(cluster, nodes)
     if site_problems:
         return site_problems
-    cluster, problems = without_missing_glp(cluster, nodes)
+    profile = cluster
+    path, missing = glp_missing(profile, nodes)
+    # A node without the steering file serves the stock model alone, and so does every
+    # rank. An engine that was started with the file and then lost it is still the
+    # steered one: it is compared with the profile it was started from, under one warning.
+    steered = bool(missing) and engine_steered(profile, nodes)
+    problems: list[str] = []
+    if missing:
+        cluster = cluster_recipe.without_glp(profile)
+        problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
+    serving = profile if steered else cluster
+    kernels: dict[str, tuple[str, int | None]] = {}
+    glp_verified: list[str] = []
     running_images = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
@@ -1535,6 +1726,8 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
     name = cluster["container"]["name"]
     kernel_profile = cluster.get("host", {}).get("kernel")
     drm_carveout = drm_carveout_enabled(cluster)
+    # Read once: every fan check below, the kernel inventory's included, takes this.
+    fan_control = fan_control_enabled(cluster)
     for node in nodes["nodes"]:
         desktop = remote_shell(nodes, node, DESKTOP_QUERY)
         if desktop.returncode == 255:
@@ -1545,7 +1738,7 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
             inventory = node_kernel_inventory(nodes, node, trial)
             kernel_inventories[node["name"]] = inventory
             warnings, fixes = kernel_readiness.findings(
-                node["name"], inventory, trial
+                node["name"], inventory, trial, fan_control=fan_control
             )
             profile_warnings = kernel_readiness.profile_problems(
                 node["name"], inventory, kernel_profile, trial
@@ -1559,6 +1752,9 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         boot = run_ssh(nodes, node, "efibootmgr")
         problems.extend(boot_order_problems(node["name"], boot.stdout))
         facts = host_facts(remote_shell(nodes, node, HOST_FACTS_QUERY).stdout)
+        if facts.get("kernel"):
+            page_kb = facts.get("page_kb", "")
+            kernels[node["name"]] = (facts["kernel"], int(page_kb) * 1024 if page_kb.isdigit() else None)
         problems.extend(modeset_problems(node["name"], facts, carveout_weights=drm_carveout))
         problems.extend(fbdev_problems(node["name"], facts))
         problems.extend(drm_card_problems(node["name"], facts, carveout_weights=drm_carveout))
@@ -1568,15 +1764,20 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         problems.extend(idle_service_warnings(node["name"], facts))
         problems.extend(nvme_coalescing_warnings(node["name"], facts))
         problems.extend(nvme_apst_warnings(node["name"], facts))
+        problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
-        problems.extend(fan_control_problems(
-            node["name"], facts, fan_control=fan_control_enabled(cluster)))
+        problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
         problems.extend(memory_block_warnings(node["name"], facts))
         _, hcas = roce_gid_setting(cluster, node)
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
         problems.extend(roce_gid_findings(cluster, node, gids.stdout, hcas=hcas))
-        problems.extend(node_glp_problems(cluster, nodes, node))
+        problems.extend(node_model_problems(cluster, nodes, node))
+        glp_problems_here = node_glp_problems(cluster, nodes, node)
+        problems.extend(glp_problems_here)
+        if not glp_problems_here and not missing:
+            glp_verified.append(node["name"])
+        problems.extend(node_drafter_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
             detail = docker_error_detail(node["name"], result.stderr)
@@ -1613,7 +1814,7 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
                 f"{node['name']}: image tag {inspection['Config']['Image']!r} differs"
             )
         actual_command = inspection["Config"]["Cmd"]
-        wanted_command = expected_command(cluster, node)
+        wanted_command = expected_command(serving, node)
         if actual_command != wanted_command:
             problems.append(f"{node['name']}: vLLM command differs from promoted config")
         try:
@@ -1625,24 +1826,32 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         problems.extend(
             environment_problems(
                 node["name"],
-                expected_environment(cluster, node),
+                expected_environment(serving, node),
                 inspection["Config"]["Env"],
                 image["Config"].get("Env"),
             )
         )
         problems.extend(
-            mount_problems(node["name"], expected_binds(cluster), inspection["HostConfig"]["Binds"])
+            mount_problems(node["name"], expected_binds(serving), inspection["HostConfig"]["Binds"])
         )
         if configured_cpuset(cluster) is not None:
             capacities = cpu_capacities(run_ssh(
                 nodes, node, "sh", "-c", "grep -H . /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity").stdout)
+            nccl_proxy_cpuset = str(cluster.get("environment", {}).get("NCCL_PROXY_CPUSET") or "").strip() or None
             problems.extend(cpuset_problems(node["name"], configured_cpuset(cluster),
-                                            inspection["HostConfig"].get("CpusetCpus") or "", capacities))
+                                            inspection["HostConfig"].get("CpusetCpus") or "", capacities,
+                                            extra_cpus=nccl_proxy_cpuset))
     problems.extend(running_image_problems(cluster, running_images))
     if trial:
         problems.extend(kernel_readiness.alignment(kernel_inventories))
         if corrections:
             problems.append(Warn("Kernel corrections (not executed):\n  " + "\n  ".join(dict.fromkeys(corrections))))
+    if notes is not None:
+        if kernels:
+            notes.append(uniform_kernel_line(kernels, kernel_profile))
+        line = glp_line(profile, missing, glp_verified, len(nodes["nodes"]))
+        if line:
+            notes.append(line)
     return problems
 
 
@@ -1718,6 +1927,13 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "stop hardware clock writes",
+        HARDWARE_CLOCK_FIX,
+        (
+            "writes the hardware clock",
+        ),
+    ),
+    (
         "management port off wireless",
         "sudo nmcli radio wifi off",
         (
@@ -1734,12 +1950,19 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        # A loaded module without its cooling device: the installer has done all it can.
+        "read why the fan driver refused the unit, or set host.fan_control false in config/site.json",
+        FAN_CONTROL_REFUSAL_LOG,
+        (
+            "the driver refused this unit at probe",
+        ),
+    ),
+    (
         "install fan-control",
         "scripts/install-fan-control",
         (
             "dgx-spark-fan-control",
             "dgx_ec_fan_control is not loaded",
-            "dgx_ec_fan_floor cooling device",
             "dgx-fan-control.service",
         ),
     ),
@@ -1869,7 +2092,10 @@ def command_doctor(args: argparse.Namespace) -> int:
         raise SystemExit("--stream-rate measures the nodes: use it with --live")
     findings = local_doctor(cluster, nodes, upstreams)
     if args.live and not split_findings(findings)[0]:
-        findings.extend(live_doctor(cluster, nodes))
+        notes: list[str] = []
+        findings.extend(live_doctor(cluster, nodes, notes))
+        for note in notes:
+            print(note)
         if not split_findings(findings)[0]:
             findings.extend(weight_fragmentation_findings(cluster, nodes))
         if getattr(args, "stream_rate", False):
@@ -1900,7 +2126,8 @@ def command_site_shape(args: argparse.Namespace) -> int:
         print(f"would name this site {args.name} ({entry['nodes']} nodes, {entry['fabric']['transport']}, node map "
               f"{entry.get('nodes_config', NODES_FILE)}); pass --apply, then `cluster sync` and `doctor --live`")
         return 0
-    (ROOT / cluster_recipe.SITE_FILE).write_text(json.dumps({"shape": args.name}, indent=2) + "\n", encoding="utf-8")
+    site = {**cluster_recipe.site_file(ROOT), "shape": args.name}
+    (ROOT / cluster_recipe.SITE_FILE).write_text(json.dumps(site, indent=2) + "\n", encoding="utf-8")
     print(f"this site is cabled as {args.name}; run `cluster sync` to copy it and `doctor --live` to check the links")
     return 0
 
@@ -2004,14 +2231,17 @@ def weight_fragmentation_findings(cluster: dict, nodes: dict, commands: bool = F
     )
     if source is None:
         return [Warn("cannot check weight fragmentation: no model mount")]
-    root = host_path(cluster, source)
+    roots = [host_path(cluster, source)]
+    drafter_source = cluster_recipe.drafter_snapshot(cluster)
+    if drafter_source is not None:
+        roots.append(host_path(cluster, drafter_source))
     code = (ROOT / "scripts/weight_fragmentation.py").read_text()
 
     def inspect(node: dict) -> dict:
         try:
             result = subprocess.run(
                 ["ssh", *ssh_options(), ssh_target(nodes, node),
-                 shlex.join(["python3", "-c", code, root])],
+                 shlex.join(["python3", "-c", code, *roots])],
                 capture_output=True, text=True, timeout=30, check=True,
             )
             return json.loads(result.stdout)

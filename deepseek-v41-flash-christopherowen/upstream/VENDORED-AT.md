@@ -3,8 +3,9 @@
 - **upstream:** `github.com/christopherowen/spark-ds41f` (Apache-2.0)
 - **pin:** tag **`spark-ds41f-1209`** (annotated, 2026-12-09) → commit
   `dd8841721b1d2f1eab130fed662d130ac3878d9c`
-- **vendored:** 2026-12-09, closure-only (**1,085** files from the 1209 closure and the trees the
-  build reads + 3 site-edited + 2 site-added = **1,090 tracked files** with this record).
+- **vendored:** 2026-12-09, closure-only (**1,087** files from the 1209 closure and the trees the
+  build reads; the site layer edits 3 of them and adds 2, so 1,084 are byte-identical to the pin
+  and **1,090 tracked files** carry this record).
   `.git` stripped; this tree is a subdirectory of `spark-recipes`, so `deployment.repository` is
   *this* repo and `deployment.path` is
   `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.

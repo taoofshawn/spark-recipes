@@ -803,7 +803,7 @@ executed on the nodes; the lane still serves 1120.
 
 **what:** moved the pin from `spark-ds41f-1126` (`890f8654`) to **`spark-ds41f-1209`**
 (`dd884172`, annotated tag, 2026-12-09), rebuilt the vendored tree from the 1209 release lock
-(closure-only, 1,085 files), re-applied the site layer, and updated the divergence doc,
+(closure-only, 1,087 files), re-applied the site layer, and updated the divergence doc,
 `site/lane.env`, `site/FROM-ZERO.md` and the re-vendor tooling. **No build, no `cluster sync`, no
 boot, no container touched** — the lane still serves `spark-ds41f:1120` from the 1120 tree, and
 `cluster start`'s read-only plan still reports that container running on the head.

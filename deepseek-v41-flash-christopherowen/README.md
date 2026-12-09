@@ -35,7 +35,7 @@ recipe reads them. The `model-name-proxy` container stays on purpose (owner deci
 | | |
 |---|---|
 | upstream pin | **`spark-ds41f-1209`** → commit `dd884172` (details in `upstream/VENDORED-AT.md`) |
-| vendored tree | `upstream/` — the upstream release's build closure, 1,090 tracked files after the site layer (1,085 from the release closure and the trees the build reads + 3 site-edited files + 2 site-added files) |
+| vendored tree | `upstream/` — 1,090 tracked files: 1,089 from the pin (1,084 byte-identical, 3 site-edited, 2 site-added) plus this recipe's re-vendor record |
 | image | `spark-ds41f:1209`, built locally on a node with `upstream/bin/spark build image` (not pulled from a registry); six source-tree labels, including the new `spark_ds41.tree` |
 | shape | `tp4-ring-4k` — 1M-token context, 16 concurrent requests, 8,192-token batches, 10.5 GiB KV cache per rank, stock 4 KiB-page kernel |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
@@ -92,8 +92,8 @@ file, and then compares the values inside `config/cluster.json` one setting at a
 **Result.** Of 1,090 files, **6 differ — three upstream files edited and three files added — and
 the other 1,084 are byte-identical.** Everything the engine actually runs (the vLLM seam patch
 series, `packages/spark_ds41`, sparknet, TileLang, the scheduler, the CLI, the safety guards) is
-upstream code, unmodified. `config/cluster.json` differs in **32 leaf values**, covered by the 14
-rows further down, one verdict per row.
+upstream code, unmodified. `config/cluster.json` differs in **32 leaf values**, one verdict per
+row below; the rows marked *Retired* are history — those values no longer differ.
 
 **How to read the tables.** Each row is one difference, set out as what it is, what upstream
 does, why ours exists, and what we recommend. Three verdicts appear:

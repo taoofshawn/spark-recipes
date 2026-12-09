@@ -8,8 +8,9 @@ the tooling.
 
 The vendored tree is **not** a copy of the upstream repository: it is the patch-series closure
 (the release lock's seeds followed through each series' `include`/`series` lines) plus the trees
-the build, doctor, cluster and bench commands read. For 1209 that is **1,085 files**; the site
-layer adds 5 (3 edited, 2 added), giving the **1,090 tracked files** recorded in `VENDORED-AT.md`.
+the build, doctor, cluster and bench commands read. For 1209 that is **1,087 files**; the site
+layer edits 3 of them and adds 2, giving the **1,090 tracked files** recorded in `VENDORED-AT.md`
+(including that record itself).
 
 ```bash
 # once, in a scratch directory

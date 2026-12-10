@@ -33,9 +33,10 @@ SOCKETS = "wlP9s9"
 SITE_SHAPE = "tp4-ring-4k"
 # The #1391 mitigation for this site shape: `copy_drafts_max_drafts` caps the draft-copy padding,
 # which is what costs the KV pool its capacity at this pin (10,394,503 tokens instead of the
-# 12,033,690 the same 10.5 GiB pool measured on 1120/1126). Reproduce this tree with
+# 12,033,690 the same 10.5 GiB pool measured on 1120/1126). Default unset; when set it adds the
+# shape's `speculative` block. Reproduce this tree with
 #   RECIPE_COPY_DRAFTS=30 python3 site-values.py config/cluster.json
-COPY_DRAFTS = int(os.environ.get("RECIPE_COPY_DRAFTS", "30"))
+COPY_DRAFTS = os.environ.get("RECIPE_COPY_DRAFTS")
 
 p = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "config/cluster.json")
 d = json.loads(p.read_text(encoding="utf-8"))
@@ -86,7 +87,7 @@ ring["notes"] += (" Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), co
 # externally reported (unqualified) sizing. Same pattern: inherit the base shape, override the
 # host kernel and the sizing. It has no benchmark of its own, so `cluster start` needs
 # `--unqualified-shape`.
-d["shapes"][SITE_SHAPE] = {
+d["shapes"][SITE_SHAPE] = site_shape = {
     "extends": "tp4-ring",
     "nodes_config": "config/nodes-ring4.json",
     "host": {"kernel": {"release": "6.17.0-1032-nvidia", "page_size": 4096,
@@ -98,11 +99,12 @@ d["shapes"][SITE_SHAPE] = {
         "kv_cache_memory_bytes": 11274289152,
         "prefix_cache_retention_interval": 8192,
     },
-    "speculative": {"copy_drafts_max_drafts": COPY_DRAFTS},
-    "notes": ("site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, "
-              "8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory "
-              "saver. Unqualified: no release benchmark covers this site shape."),
 }
+if COPY_DRAFTS:
+    site_shape["speculative"] = {"copy_drafts_max_drafts": int(COPY_DRAFTS)}
+site_shape["notes"] = ("site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, "
+                       "8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory "
+                       "saver. Unqualified: no release benchmark covers this site shape.")
 d["default_shape"] = SITE_SHAPE
 
 # The name the model-name proxy forwards to. Upstream serves `deepseek-v4.1-flash`; clients are

@@ -70,6 +70,15 @@ release lock lives in `releases/spark-ds41f-1209/cluster.json` and is untouched.
 table with a verdict for each difference is in the recipe's `README.md`;
 `dev-tools/vendor/appliers/site-values.py` is the executable version of it.
 
+**Deployment branch — `dev` for the validation window, `main` at rest.** For the 1209 cut-over the
+owner validates on the sparks before promoting, so `deployment.branch` here and `DEPLOY_BRANCH` in
+`site/lane.env` both say **`dev`** until the gates pass. `cluster sync` accepts only a commit
+reachable from `origin/<that branch>`, and `bin/start.sh` refuses a checkout on another branch, so
+the two values must agree. The flip-back to `main` is a two-line commit on `dev` **before**
+promotion — the promoted tree must say `main`, and the applier's default stays `main`
+(`RECIPE_DEPLOY_BRANCH=dev` reproduces the validation tree). The branch value is not a serve
+input: it appears in no rendered launch, so flipping it changes only which commits may deploy.
+
 **1209 also brings a first-class site layer** — `config/site.json` may now carry `set{}` with
 `distributed.master_addr`, `host.home`, `host.fan_control`, `deployment.{path,repository,branch}`
 and the three socket interfaces, so those values need no `cluster.json` edit and no commit

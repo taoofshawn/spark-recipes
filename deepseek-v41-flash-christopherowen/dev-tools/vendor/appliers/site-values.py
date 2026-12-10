@@ -9,6 +9,7 @@ the 4 KiB serving shape this host can actually boot, the served name the proxy e
 host switches (no fan-control module, no steered GLP variant).
 """
 import json
+import os
 import pathlib
 import sys
 
@@ -23,7 +24,11 @@ def _write_lf(path, text):
 
 REPO_SLUG = "https://github.com/taoofshawn/spark-recipes"
 SUB = "deepseek-v41-flash-christopherowen"
-BRANCH = "main"
+# `main` at rest. A validation window runs the nodes off `dev` before promotion, which needs
+# both this value and `site/lane.env`'s DEPLOY_BRANCH flipped; reproduce such a tree with
+#   RECIPE_DEPLOY_BRANCH=dev python3 site-values.py config/cluster.json
+# and flip back (the default) in the commit that precedes the promotion.
+BRANCH = os.environ.get("RECIPE_DEPLOY_BRANCH", "main")
 SOCKETS = "wlP9s9"
 SITE_SHAPE = "tp4-ring-4k"
 

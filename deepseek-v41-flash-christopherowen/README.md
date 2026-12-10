@@ -153,7 +153,7 @@ upstream's code.
 | # | setting (ours vs upstream) | why ours differs | verdict |
 |---|---|---|---|
 | 1 | `host.home` — each node's home directory. Ours: `$HOME` (adopted 2026-12-06; previously `/home/sdrew`). Upstream: `$HOME`. | A hardcoded path works only while every node runs as the same user. `$HOME` is resolved per node from the username in the node map, so it follows the node instead of a name written down once. | **Reverted on `dev`, 2026-12-06.** Static verification only: `bin/spark doctor` passes and `render spark-0f0b` is byte-identical before and after, so the launch does not change. |
-| 2 | `deployment.path` and `deployment.repository` — where the nodes keep this checkout, and from which URL. Ours: this repository, with the app one level down at `…/deepseek-v41-flash-christopherowen/upstream`. Upstream: its own repository at `~/projects/spark-ds41f`. | This is how the vendored tree is deployed and updated, and it is the repository the nodes already pull from. | **Keep.** |
+| 2 | `deployment.path`, `.repository` and `.branch` — where the nodes keep this checkout, from which URL, and which branch a deployable commit must be on. Ours: this repository, the app one level down at `…/deepseek-v41-flash-christopherowen/upstream`, branch **`main`** at rest (**`dev`** during the 1209 validation window, until the gates pass and a two-line flip-back commit precedes the promotion). Upstream: its own repository at `~/projects/spark-ds41f`, branch `main`. | This is how the vendored tree is deployed and updated, and it is the repository the nodes already pull from. `cluster sync` accepts only a commit reachable from that branch, and `bin/start.sh` refuses a checkout on another branch, so the branch is the deploy gate rather than a serve input — it appears in no rendered launch. | **Keep.** |
 | 3 | `distributed.master_addr` and `.master_port` — the address and port the four engine processes use to find each other at start-up. Ours: `10.69.43.170:29520`, the head node's management address. Upstream: `10.0.1.71:9999`, a documentation address on a different subnet. | It has to be reachable on this network. | **Keep.** It is also one of the values the `set{}` feature could hold later (R2). |
 | 4 | Socket interface names — `environment.GLOO_SOCKET_IFNAME`, `environment.TP_SOCKET_IFNAME` and `shapes.tp4-ring.environment.NCCL_SOCKET_IFNAME`. They choose the interface the bootstrapping sockets bind to. Ours: `wlP9s9`, the Wi-Fi link this cluster is managed over. Upstream: `enP7s7`, a wired port. | The wired management port is physically down at this location. This affects only the control-plane sockets; the GPUDirect/RoCE traffic uses the ConnectX-7 ports named elsewhere. | **Keep.** |
 | 5 | `shapes.tp4-ring.environment.NCCL_IB_GID_INDEX` — a numeric index selecting which IPv4 RoCE address NCCL uses on each port. Ours: not set. Upstream: `3` at 1126, **not set at 1209** — the release discovers each HCA's IPv4 RoCE v2 GID from the node map's `roce_subnets`. | An index depends on the order the kernel happens to list IPv4 addresses, which this recipe does not control; if it changes, the ring breaks at start-up with "invalid usage". We let sparknet find the address by subnet instead (`SPARKNET_ROCE_SUBNETS`), and `site/gate-gid-slot.sh` checks the real state instead of trusting a number. | **Retired by upstream at 1209** — both sides are now unset, for the same reason. |
@@ -320,6 +320,14 @@ All commands run **on the head node**, from this recipe's directory in the nodes
 ./bin/start.sh               # guard, then launch and wait for readiness
 ./bin/stop.sh                # save logs, stop, remove the containers, verify they are gone
 ```
+
+**Which branch the nodes are on is part of the contract.** `site/lane.env` `DEPLOY_BRANCH` and
+`config/cluster.json` `deployment.branch` must name the same branch, and the checkout must be on
+it: `cluster sync` refuses a commit that is not reachable from `origin/<that branch>`, and
+`bin/start.sh` refuses to launch from another branch or from a checkout with tracked
+modifications. It is `main` at rest; for the 1209 cut-over it is **`dev`** until the gates pass on
+the sparks, and a two-line flip-back commit returns both values to `main` before the promotion —
+so the promoted tree, and therefore the nodes' `main`, carry the deployed recipe.
 
 **`./bin/start.sh`** first runs `bin/guard.sh`, which asks each node whether anything else is
 already serving. If any container is running — including one left behind by a retired lane — or

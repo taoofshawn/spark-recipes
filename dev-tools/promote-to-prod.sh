@@ -217,6 +217,15 @@ if ((EXPECT_MODES > 0)); then
   echo "mode check: OK ($got x 100755)"
 fi
 
+# The deployment branch is `main` in prod. A validation window runs the nodes off `dev`
+# (both `deployment.branch` and `DEPLOY_BRANCH` flipped); promoting that tree would leave every
+# node requiring a `dev` checkout on `main`. Flip back before promoting.
+if git show "$new_commit:$RECIPE/site/lane.env" | grep -qE '^DEPLOY_BRANCH="?dev"?$' \
+   || git show "$new_commit:$RECIPE/upstream/config/cluster.json" | grep -qE '"branch": *"dev"'; then
+  die "the tree deploys from 'dev' — commit the flip-back to main (site/lane.env DEPLOY_BRANCH and upstream/config/cluster.json deployment.branch) before promoting"
+fi
+echo "deployment branch: OK (main)"
+
 echo
 echo "== content delta vs source (whitelisted paths only; doc edits expected, recipe payload must be empty) =="
 git diff --stat "$src" "$new_commit" -- "${KEEP_EXACT[@]}" "${KEEP_DIRS[@]}"

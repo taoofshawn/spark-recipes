@@ -206,7 +206,7 @@
   "deployment": {
     "launch_enabled": true,
     "repository": "https://github.com/taoofshawn/spark-recipes",
-    "branch": "main",
+    "branch": "dev",
     "path": "{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream",
     "ready_url": "http://127.0.0.1:8000/v1/models",
     "ready_timeout_seconds": 3600

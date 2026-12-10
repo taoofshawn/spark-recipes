@@ -983,6 +983,57 @@ read more"), `upstream/VENDORED-AT.md` §Upstream drift, the new handoff, this e
 
 ---
 
+## 2026-12-09 (later) — the 1209 cut-over is validated on `dev`, not on `main`
+
+**what:** moved the spark-side validation off `main` and onto **`dev`**, at the owner's request:
+try 1209 on the sparks *before* anything is promoted, then promote the tree that was tested. Two
+values decide where a node may deploy from, and both now say `dev`:
+
+| file | key | before | now |
+|---|---|---|---|
+| `site/lane.env` | `DEPLOY_BRANCH` | `main` | `dev` |
+| `upstream/config/cluster.json` | `deployment.branch` | `main` | `dev` |
+
+**why both:** `cluster sync` accepts only a commit reachable from `origin/<deployment.branch>`
+(`cluster.py`, "Only published commits deploy"), and `bin/start.sh`'s drift check refuses a
+checkout whose HEAD branch is not `DEPLOY_BRANCH`. One value without the other either refuses the
+sync or refuses the start.
+
+**the flip-back is mandatory before promotion.** The promoted tree must say `main`, so a two-line
+commit on `dev` (`DEPLOY_BRANCH="main"`, `deployment.branch: "main"`) has to land **before** the
+owner promotes; otherwise `main` — and therefore every node — would demand a `dev` checkout. The
+applier keeps `main` as its default (`RECIPE_DEPLOY_BRANCH=dev` reproduces the validation tree),
+so the reproduction check still has one right answer at each point.
+
+**this cannot change what is served.** `deployment.branch` is read by the sync/doctor paths only;
+it appears in no rendered launch (`render` derives mounts from `deployment.path`, readiness from
+`ready_url`, and the launch args from the shape). Evidence to collect on the flip-back commit:
+`bin/spark doctor` → `configuration OK` and `render spark-0f0b` byte-identical to the validation
+tree's. Recorded in `VENDORED-AT.md` and `dev-tools/vendor/README.md` so a later re-vendor cannot
+quietly inherit `dev`.
+
+**the nodes' checkout switches branch.** They are on `main` today; the cut-over moves them with
+`git fetch origin && git checkout -B dev origin/dev` (clean tree required). The `dev` tree is
+4,169 files / 78 MB against `main`'s 1,490 / 25 MB — one extra fetch, no serving consequence,
+because the O2 patch scopes the dirty and secret checks to `upstream/`.
+
+**after the gates pass:** flip back, promote `dev` → `main` (owner), then stop → switch the nodes
+back to `main` → `cluster sync` → `bin/start.sh`. That last boot serves the identical image
+(`spark-ds41f:1209`, same content labels) from the promoted commit; it is a warm boot, and only
+the identity + chat + KV-line gates need re-running, not the full set.
+
+**handoff:** `dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` was revised for this
+flow — branch switch, dev-deploy, gates, flip-back, promotion, the re-sync on `main`, and the
+rollback that works from either branch.
+
+**not done:** everything on the sparks. No build, no sync, no boot; the lane still serves
+`spark-ds41f:1120` from `main`.
+
+**files:** `site/lane.env`, `upstream/config/cluster.json`, `upstream/VENDORED-AT.md`, `README.md`,
+`dev-tools/vendor/{README.md,appliers/site-values.py}`, the handoff, this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
@@ -995,7 +1046,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted**. The spark-side runbook is written: `dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` | the lane still serves `spark-ds41f:1120` from the 1120 tree. Every 1209 claim is static until that handoff runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → sync → `./bin/start.sh` → gates. **Owner must promote `dev` → `main` first**: the nodes deploy `main` |
+| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted**. The cut-over runs from **`dev`** (`DEPLOY_BRANCH`/`deployment.branch` = `dev`); the runbook is `dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` | the lane still serves `spark-ds41f:1120` from `main`. Every 1209 claim is static until that handoff runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → sync → `./bin/start.sh` → gates. **Before promotion**, commit the two-line flip-back to `main` and verify `render` is unchanged; the owner promotes after that |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |

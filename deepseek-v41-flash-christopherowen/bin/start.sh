@@ -70,10 +70,30 @@ PY
   # The checkout must BE the branch this lane pins. A lane brought up from a stale checkout
   # serves the wrong tree while every other check still passes — the one failure the drift
   # test cannot see by parsing files.
+  #
+  # `cluster sync` detaches every node at the deployed commit, and that is the state this
+  # script usually finds them in (the first 1209 bring-up failed on exactly this). A detached
+  # HEAD is accepted only when it is the tip of `origin/<pinned branch>`; anything else is
+  # refused with the remedy.
   local top head_branch
   top=$(git -C "$DEPLOY_PATH" rev-parse --show-toplevel 2>/dev/null) || {
     printf '[start] %s is not inside a git checkout\n' "$DEPLOY_PATH" >&2; return 1; }
   head_branch=$(git -C "$DEPLOY_PATH" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  if [ "$head_branch" = "HEAD" ]; then
+    local detached published
+    detached=$(git -C "$DEPLOY_PATH" rev-parse HEAD 2>/dev/null)
+    published=$(git -C "$DEPLOY_PATH" rev-parse --verify --quiet "origin/$DEPLOY_BRANCH" 2>/dev/null)
+    if [ -n "$detached" ] && [ "$detached" = "$published" ]; then
+      printf '[start] checkout is detached at %s, the tip of origin/%s (as `cluster sync` leaves it)\n' \
+        "$(git -C "$DEPLOY_PATH" rev-parse --short HEAD)" "$DEPLOY_BRANCH"
+      head_branch="$DEPLOY_BRANCH"
+    else
+      printf '[start] wrong checkout: %s is detached at %s, not at the tip of origin/%s (%s)\n' \
+        "$top" "$(git -C "$DEPLOY_PATH" rev-parse --short HEAD 2>/dev/null || echo '?')" \
+        "$DEPLOY_BRANCH" "${published:-unknown — run: git -C $top fetch origin}" >&2
+      return 1
+    fi
+  fi
   if [ "$head_branch" != "$DEPLOY_BRANCH" ]; then
     printf '[start] wrong checkout: %s is on "%s", this lane pins "%s"\n' \
       "$top" "$head_branch" "$DEPLOY_BRANCH" >&2

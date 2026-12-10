@@ -1,5 +1,13 @@
 # HANDOFF — bring `deepseek-v41-flash-christopherowen` up on `spark-ds41f-1209` (from `dev`)
 
+> **Superseded 2026-12-10.** Its first run is recorded in `REPORT-ds41f-1209-bringup-20261209.md`
+> (image built and synced, lane booted and serving) and several of its gates turned out to be
+> wrong for this pin — retired-lane log markers, the build's memory requirement used as a serving
+> gate, and an `error` grep that flags a designed TileLang fallback. The follow-up work lives in
+> **`HANDOFF-ds41f-1209-gates-and-promotion-20261210.md`**, which also carries the corrected gate
+> set and the measured KV line. Keep this file for the build/stop/start procedure and its
+> measurements; do not run its §8 gates.
+
 **Execute this on the sparks.** It is written for an agent with no context beyond this file and
 the repository: everything needed is here or named here. The recipe change is committed and
 pushed on **`dev`**; **nothing on the cluster has been built, synced or booted yet.**

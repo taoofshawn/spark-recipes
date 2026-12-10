@@ -1034,6 +1034,82 @@ rollback that works from either branch.
 
 ---
 
+## 2026-12-10 — the 1209 lane is up on `dev`: first measurements, and the gates that were wrong
+
+**what happened:** the bring-up agent ran the 2026-12-09 handoff on the sparks. It built the
+image, synced it, booted the lane, stopped at its first gate failures, and (at the owner's
+request) started the lane again; it is serving now. The full record is
+`dev-tools/handoffs/REPORT-ds41f-1209-bringup-20261209.md`. This entry is the audit of that run
+and the decisions that follow.
+
+**what succeeded (evidence in the report):**
+
+| step | outcome |
+|---|---|
+| `build prepare` | the lock's own numbers, no local patch: vllm 19 / `ebbddec2e825` / `844016254286`; nccl 4 / `cf042e6608b6`; tilelang 14 / `04c7647a40f1`; tile_kernels `edfa64d018bc` / `cb2fa41c8af2`; **sparknet 2 / `b969994b2134` / `c30a397d4977`** — S1 is gone as intended |
+| `build image` | 1117 s, six labels match `EXPECTED_LABELS`, image `sha256:b5dab2dd78…` |
+| `cluster sync` | all four at `34475f2`; copy times 767 / **5975** / 691 s (Wi-Fi ~5 MB/s on one leg) |
+| cold boot | ready at **+1559.7 s**; memguards active; `/v1/models` 200 |
+| warm boot | ready at **+83.9 s**; 0 `error` matches |
+| host | gid gate PASS; preflight ALL CHECKS PASS (`ebb97333…`); no Xid, no OOM, no `msgspec` |
+
+**the one number that matters: KV capacity.** The 1209 boot line reads
+**`GPU KV cache size: 10,394,503 tokens, Maximum concurrency … 9.91x`**. The same 10.5 GiB pool
+on 1120/1126 read **12,033,690 / 11.48x** — a **−13.6 %** loss, which is #1391 arriving as
+predicted (their arithmetic said 13.8 %). Consequence: ~9.9 full 1M-context requests instead of
+~11.5. Fine at 16 sequences; the fix is the `copy_drafts_max_drafts: 30` A/B (mechanism verified
+2026-12-10 in `render`: the site shape's `speculative` block re-renders the launch JSON with 30
+and keeps `adaptive_verification_c1_concave`).
+
+**the gates were partly wrong, and that is my error.** The first handoff copied gate definitions
+from retired lanes:
+
+| old gate | why it could not pass at this pin |
+|---|---|
+| G5/G9 ring markers (`Connected all rings`, `RouteFinal`) | printed by a host NCCL site patch this lane does not use; its NCCL is in the image and logs at WARN |
+| G6 "≥64 GiB `MemAvailable`" | that is the **build** requirement; steady serving on GB10 unified memory is 21–23 GiB `MemAvailable` with ~98 GiB charged |
+| G7 "zero `error` matches" | matches a **designed** TileLang fallback: `prepare.py` catches a process-compile error and falls back to threaded prepare, by design (its docstring). Warm boots print none |
+| G8 cache identity | named an SGLang-era module (`vllm.sgl_memory_cache`) |
+| G10 "no OOM" | the KV boilerplate line contains the word "OOM" — false positive on all four ranks |
+
+The replacements are in the new handoff: real HTTP gates against the serving lane (chat, tool
+call, emoji/CJK, the #1366 quality probe, #1384 thinking budget, #1387 structured output), a
+phrase-level OOM/error grep, and — for the ring — `bin/spark topology probe` +
+`scripts/probe_collectives.py`, which is the model-free TP-communicator check at this pin.
+
+**two handoff defects fixed in the recipe:**
+
+1. **`cluster sync` detaches every node, and `bin/start.sh` refused a detached HEAD** — the first
+   start failed with `wrong checkout: … is on "HEAD"`. `bin/start.sh` now accepts a detached HEAD
+   **only** when it is exactly the tip of `origin/<DEPLOY_BRANCH>` (the state `cluster sync`
+   leaves), and still refuses anything else with the remedy. Tested in WSL for five states: on the
+   branch, detached at the tip, detached at an older commit, on another branch, and with the
+   origin ref missing.
+2. **§1's "porcelain must be empty"** failed on all four nodes because retired lanes left
+   untracked debris (moved to `~/spark-recipes-untracked-backup-20261209/`, nothing deleted). The
+   node-side clean check is `git status --porcelain --untracked-files=no`; the deploy gate that
+   matters is O2, scoped to `upstream/`, and it was clean.
+
+**decisions:**
+
+| # | decision | why |
+|---|---|---|
+| D-KV-2 | bench `copy_drafts_max_drafts: 30` in the next restart window, then keep or revert with numbers | measured −13.6 % is worth ~1.6 M tokens; the change is one shape value and re-renders cleanly |
+| D-GATES | replace the inherited gates with A1–A11 (HTTP) + B3 (collective probe); drop the marker greps | they were unpassable, and a gate that cannot pass is worse than no gate |
+| D-REMOTE | `transfer_host` over CX7 (`10.10.1.2` rank 1, `10.10.4.4` rank 3; rank 2 has no direct link) is an **optional** speedup, its own commit | sync leg took 5975 s; SSH over the fabric was verified 2026-12-10 |
+| D-PROMOTE | promote only after the KV A/B and the remaining HTTP gates are reported | the promoted tree should carry the measured config |
+
+**state:** lane **serving** `spark-ds41f:1209` on `dev` @ `34475f2` (all four nodes, warm boot,
+ready +83.9 s, KV 10,394,503 / 9.91×). `main` untouched; nothing promoted. The hold file names the
+bring-up agent.
+
+**files:** `bin/start.sh` (detached-HEAD acceptance), `dev-tools/handoffs/
+HANDOFF-ds41f-1209-gates-and-promotion-20261210.md` (new), the 2026-12-09 handoff marked
+superseded, `README.md` (divergence row 18 and the #1391 row now carry the measured numbers),
+this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
@@ -1046,7 +1122,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted**. The cut-over runs from **`dev`** (`DEPLOY_BRANCH`/`deployment.branch` = `dev`); the runbook is `dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` | the lane still serves `spark-ds41f:1120` from `main`. Every 1209 claim is static until that handoff runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → sync → `./bin/start.sh` → gates. **Before promotion**, commit the two-line flip-back to `main` and verify `render` is unchanged; the owner promotes after that |
+| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `34475f2`). Gates partly run: identity/health pass, KV line measured (**10,394,503 / 9.91×**, −13.6 % vs 1120); the HTTP gates and the KV A/B are next, in `dev-tools/handoffs/HANDOFF-ds41f-1209-gates-and-promotion-20261210.md` | `main` is untouched and not promoted. The flip-back commit must land on `dev` before promotion (`promote-to-prod.sh` refuses a tree that says `dev`); the promoted tree should carry the measured KV decision |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |

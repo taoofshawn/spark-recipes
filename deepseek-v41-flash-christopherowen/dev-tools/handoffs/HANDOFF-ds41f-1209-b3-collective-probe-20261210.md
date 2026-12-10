@@ -1,5 +1,16 @@
 # HANDOFF — B3: the model-free collective probe (`spark-ds41f-1209`, `tp4-ring-4k`)
 
+> **STATUS 2026-12-10: this run was executed and B3 did not pass — for a reason that is in the
+> tag, not in the lane.** All four ranks exited 1 at `probe.py:155` ("oneshot collectives requested
+> but unavailable; refusing a fallback-only pass") before any collective check. The tag contradicts
+> itself: `scripts/probe_collectives.py:151` reads `communicator.sparknet_ar_comm`, while
+> `candidate-81/vllm/0002-…patch` assigns `self.roce_ar_comm`, and no other code defines the former.
+> sparknet v0.6.0's adapter has every attribute the probe uses, so a probe with the corrected name
+> would exercise the real transport. The run itself is in `REPORT-ds41f-1209-b3-probe-20261210.md`
+> and the analysis in `research.md` (2026-12-10, later). **A re-run must use the corrected probe**
+> (a `/tmp` copy with line 151 changed, mounted in place of the repo file) — see "Re-run, corrected"
+> below. The rest of this document (window, start order, teardown, restart) still applies.
+
 **This is the only gate the 1209 validation left unrun.** Everything else is recorded in
 `REPORT-ds41f-1209-gates-and-ab-20261210.md` and reviewed in `research.md` (2026-12-10). B3 needs
 the lane **down** and all four probe ranks up at once, and the 1209 gate set had no sanctioned way
@@ -108,7 +119,46 @@ cat /tmp/b3-rank0.exit /tmp/b3-rank-*.exit 2>/dev/null | sort | uniq -c
 ```
 
 Every rank must exit **0**. A rank that hit the 600 s ceiling exits **124**; a collective or
-transport failure exits non-zero and prints a traceback.
+transport failure exits non-zero and prints a traceback. **The exit files are written on each node**
+(`/tmp/b3-rank0.exit` on the head, `/tmp/b3-rank-<node>.exit` on the workers) — a glob run on the
+head sees only rank 0, so read them per node.
+
+### Re-run, corrected (the sanctioned deviation from "rendered exactly")
+
+The 2026-12-10 run failed because the tag's probe reads an attribute the tag's vLLM patch never
+sets (`sparknet_ar_comm` vs `roce_ar_comm`, see the STATUS block). To get B3's real evidence, change
+**only the probe's introspection**, never the transport:
+
+1. On each node, make the corrected copy (do not edit the repo file):
+
+   ```bash
+   sed 's/getattr(communicator, "sparknet_ar_comm", None)/getattr(communicator, "sparknet_ar_comm", None) or getattr(communicator, "roce_ar_comm", None)/' \
+     ~/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream/scripts/probe_collectives.py > /tmp/b3-probe-corrected.py
+   diff ~/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream/scripts/probe_collectives.py /tmp/b3-probe-corrected.py | head   # exactly one line
+   ```
+
+2. In that node's rendered `/tmp/b3-probe-<node>.sh`, replace only the mount source
+   `<checkout>/scripts/probe_collectives.py:/probe.py:ro` with `/tmp/b3-probe-corrected.py:/probe.py:ro`.
+   Nothing else changes — same image, same env, same ranks, same port.
+
+3. Run it exactly as §3 says. That is the only deviation this handoff allows, and the report must
+   say so and quote the one-line diff.
+
+### Judge, corrected
+
+A passing rank prints one final JSON line and exits 0; a failing rank prints a traceback and no JSON.
+Read each rank's own files (the head's are `rank0`; the workers' carry their node name):
+
+```bash
+# head
+echo "spark-0f0b exit=$(cat /tmp/b3-rank0.exit)"; tail -1 /tmp/b3-rank0.log | head -c 200; echo
+# each worker
+for n in spark-6d14 spark-6d90 spark-6d24; do
+  echo -n "$n exit="
+  ssh -o BatchMode=yes "$n" 'cat /tmp/b3-rank-'"$n"'.exit; tail -1 /tmp/b3-rank-'"$n"'.log | head -c 200'
+  echo
+done
+```
 
 ## 4. Judge the result
 

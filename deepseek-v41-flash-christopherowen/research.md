@@ -1110,6 +1110,53 @@ this entry.
 
 ---
 
+## 2026-12-10 (later) — B3 ran and failed at the probe's own oneshot gate; the cause is a tag bug
+
+**what:** the B3 window ran (`REPORT-ds41f-1209-b3-probe-20261210.md`): lane down 09:34:39 →
+09:35:09 ET, all four probe ranks launched per the handoff, **all four exited 1 with the same
+refusal** (`probe.py:155`, "oneshot collectives requested but unavailable; refusing a fallback-only
+pass") before a single collective check, and the lane was restored serving by 09:36:54 (ready
++81.7 s, KV line `12,032,860 / 11.48x`, `/v1/models` 200). The run proved the NCCL side of the ring
+was healthy — `rocep1s0f0`/`rocep1s0f1`, RoCE v2, 200 Gb/s, four channels, QPs connected, "Connected
+all rings" on the ranks that log it — but not the one-shot transport identity B3 exists for.
+
+**the cause, found after the run (not known to the runner):** the tag disagrees with itself.
+
+| at `spark-ds41f-1209` | where | says |
+|---|---|---|
+| probe reads | `scripts/probe_collectives.py:151` | `getattr(communicator, "sparknet_ar_comm", None)` |
+| vLLM seam patch assigns | `candidate-81/vllm/0002-…patch:106,129` | `self.roce_ar_comm = roce_comm` |
+
+`sparknet_ar_comm` appears **nowhere else** in the vendored tree, and `roce_ar_comm` is the only
+name the patch uses. The adapter the probe expects is otherwise exactly right for the pin: sparknet
+v0.6.0's `SparknetOneShotAllReduce` (b01f350d) has `should_custom_ar`, `should_all_gather`,
+`check_health`, `_runtime`, `max_size`, `max_gather_bytes` and `dispatch_max_bytes` — every attribute
+the probe touches. So the probe's `getattr` returns `None` on every rank for one reason: **the
+attribute-name mismatch inside the 1209 tag.** B3 as shipped cannot pass at this pin, whatever the
+transport is doing; this is an upstream bug, not a lane fault.
+
+**what that leaves unproven, and how to close it:** whether the *serving* engine uses the one-shot
+transport. Nothing in the engine log says (creation is not logged; the log has zero
+`sparknet|one.?shot|roce_ar` matches), and the probe died before exercising it. Three ways forward:
+
+| # | option | cost | what it proves |
+|---|---|---|---|
+| 1 | **corrected-probe run**: copy `scripts/probe_collectives.py` to `/tmp` on each node, change line 151 to `getattr(communicator, "sparknet_ar_comm", None) or getattr(communicator, "roce_ar_comm", None)`, and mount that copy in the same rendered `docker run` (the mount source is the only override) | one ~10 min lane-down window | the real thing: eager and CUDA-graph all-reduce/all-gather/reduce-scatter on every rank plus the proxy's HCA coverage, with the probe's own pass line |
+| 2 | file the bug upstream (probe name, or add the alias in patch 0002) | none here | a fixed pin later |
+| 3 | accept the ring evidence we have (gid gate PASS, preflight PASS, 0 `NCCL WARN`, NCCL channels + QPs connected in the probe logs) and mark the one-shot identity unproven | none | less: it does not prove the one-shot path |
+
+**recommendation:** do (1) in the next window and (2) regardless, then Phase C. If (1) also fails,
+that is a real transport finding that should stop the promotion until it is understood — the
+alternative is serving on NCCL fallback at the qualified shape, which nobody has measured.
+
+**not done:** the promotion path (flip-back, promote, node re-sync) and the optional repeat c8 arm.
+
+**files:** `dev-tools/handoffs/REPORT-ds41f-1209-b3-probe-20261210.md` (the run),
+`dev-tools/handoffs/HANDOFF-ds41f-1209-b3-collective-probe-20261210.md` (status block added),
+this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
@@ -1122,7 +1169,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `31dc04e`). Phase A gates A1–A11 all pass, including a **1,012,108-token prefill the engine survived** (TTFT 143.9 s, `MemAvailable` min 22,219 MB) and a clean error/Xid sweep. Phase B adopted `copy_drafts_max_drafts: 30` — KV **10,394,503 → 12,032,860 tokens (9.91× → 11.48×, +15.8 %)**, c8 +22–27 %, c1 unchanged — and proved restart idempotence (+83.2 s, identical line, no leftover container) | `main` is untouched and not promoted. **Only B3 (the model-free ring probe) is unrun** — it has its own runbook now, `dev-tools/handoffs/HANDOFF-ds41f-1209-b3-collective-probe-20261210.md`, which grants the one `docker run` allowance and the lane-down window. Next after it: the flip-back commit and promotion (owner), the node re-sync on `main`, and optionally a repeat c8 arm |
+| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `31dc04e`). Phase A gates A1–A11 all pass, including a **1,012,108-token prefill the engine survived** (TTFT 143.9 s, `MemAvailable` min 22,219 MB) and a clean error/Xid sweep. Phase B adopted `copy_drafts_max_drafts: 30` — KV **10,394,503 → 12,032,860 tokens (9.91× → 11.48×, +15.8 %)**, c8 +22–27 %, c1 unchanged — and proved restart idempotence (+83.2 s, identical line, no leftover container). **B3 ran (2026-12-10 09:34–09:36 ET) and failed at the probe's own oneshot gate**: the tag's `probe_collectives.py` reads `sparknet_ar_comm` while its vLLM patch assigns `roce_ar_comm`, so no rank reached a check. The NCCL ring side was proven healthy in the same run | `main` is untouched and not promoted. **Remaining: re-run B3 with the corrected probe** (sanctioned deviation in the B3 handoff, one ~10 min lane-down window) and file the probe bug upstream; then the flip-back commit + promotion (owner) and the node re-sync on `main`. Optional: a repeat c8 arm |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |

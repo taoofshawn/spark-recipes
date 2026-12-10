@@ -78,8 +78,11 @@ ring["environment"]["NCCL_SOCKET_IFNAME"] = SOCKETS
 # `config/nodes.json` (the three-node default `cluster sync` rewrites).
 ring["nodes_config"] = "config/nodes-ring4.json"
 ring["environment"].pop("NCCL_IB_GID_INDEX", None)
-ring["notes"] += (" Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), control sockets on "
-                  + SOCKETS + ".")
+# Idempotent: re-running the applier on an already-applied tree must not append the note twice.
+SITE_NOTE = (" Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), control sockets on "
+             + SOCKETS + ".")
+if not ring["notes"].endswith(SITE_NOTE):
+    ring["notes"] += SITE_NOTE
 
 # The shape this host boots. Upstream's qualified `tp4-ring` needs the 64 KiB-page kernel plus
 # the out-of-tree memory-saver module; this host runs DGX OS's stock 4 KiB-page kernel without

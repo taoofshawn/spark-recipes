@@ -46,9 +46,11 @@ Run them **from the tree root** (`upstream/`), after `extract.py`. `nodes-map.py
 path as its argument; `site-values.py` defaults to `config/cluster.json`.
 
 `site-values.py` writes the deployment branch as **`main`** unless `RECIPE_DEPLOY_BRANCH` says
-otherwise. The 1209 validation window runs the nodes off `dev`, so that tree was produced with
-`RECIPE_DEPLOY_BRANCH=dev python3 site-values.py config/cluster.json`; the flip-back commit
-returns it to the default before the promotion.
+otherwise, and emits the site shape's `speculative.copy_drafts_max_drafts` block only when
+**`RECIPE_COPY_DRAFTS`** is set. The 1209 validation tree needs both: it was produced with
+`RECIPE_DEPLOY_BRANCH=dev RECIPE_COPY_DRAFTS=30 python3 site-values.py config/cluster.json`, and
+the flip-back commit returns the branch to the default while keeping the KV override. Rerunning
+the applier on an already-applied tree is safe (the site note is appended only once).
 
 **After the site layer** the tree differs from the pin in 3 edited files (`config/cluster.json`,
 `spark_ds41f/config.py`, `spark_ds41f/cluster.py`) plus 2 added (`config/nodes-ring4.json`,

@@ -1122,7 +1122,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `34475f2`). Gates partly run: identity/health pass, KV line measured (**10,394,503 / 9.91×**, −13.6 % vs 1120); the HTTP gates and the KV A/B are next, in `dev-tools/handoffs/HANDOFF-ds41f-1209-gates-and-promotion-20261210.md` | `main` is untouched and not promoted. The flip-back commit must land on `dev` before promotion (`promote-to-prod.sh` refuses a tree that says `dev`); the promoted tree should carry the measured KV decision |
+| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `31dc04e`). Phase A gates A1–A11 all pass, including a **1,012,108-token prefill the engine survived** (TTFT 143.9 s, `MemAvailable` min 22,219 MB) and a clean error/Xid sweep. Phase B adopted `copy_drafts_max_drafts: 30` — KV **10,394,503 → 12,032,860 tokens (9.91× → 11.48×, +15.8 %)**, c8 +22–27 %, c1 unchanged — and proved restart idempotence (+83.2 s, identical line, no leftover container) | `main` is untouched and not promoted. **Only B3 (the model-free ring probe) is unrun** — `topology probe` has no `--apply` at this pin, so it needs an owner-allowed `docker run`. Next: the flip-back commit and promotion (owner), the node re-sync on `main`, and optionally a repeat c8 arm |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |
@@ -1209,6 +1209,23 @@ not chased.
 **files:** `dev-tools/handoffs/REPORT-ds41f-1209-gates-and-ab-20261210.md`,
 `dev-tools/vendor/appliers/site-values.py`, `upstream/config/cluster.json`, this entry. The lane is
 handed back serving from `dev` @ `31dc04e` on all four nodes.
+
+**review of that run (captain, 2026-12-10):** the A/B holds up on the raw samples, not just the
+medians — the before arm's eight c8 samples range 50.51–51.82 tok/s and the after arm's eight
+63.02–63.09, i.e. **non-overlapping distributions with ~22 % between the nearest edges**; the KV
+gain is deterministic (12,032,860 vs 10,394,503 tokens is the block-stride arithmetic, not a
+measurement noise question). Two caveats recorded rather than argued away: it is **one boot per
+arm** (no repeat arm), and boot #2 was a JIT-recompile boot whose "warm" sample was taken sooner
+after ready than boot #1's 62-minute sample — both biases run *against* the after arm, so the
+direction is safe but the exact magnitude deserves a repeat when convenient. Verified
+independently: live KV line `12,032,860 tokens (11.48×)`, engine argv `"copy_drafts_max_drafts":30`,
+`kv_cache_memory_bytes 11274289152`, all four nodes `dev` @ `31dc04e`, image `spark-ds41f:1209`,
+0 Traceback/EngineDeadError/msgspec, 0 Xid. `site-values.py` is now **idempotent** (the site note
+is appended only once; verified by running the applier twice on a fresh extraction — the result is
+still byte-identical to the committed tree), and `VENDORED-AT.md` plus the vendor README record
+that this tree is reproduced with `RECIPE_DEPLOY_BRANCH=dev RECIPE_COPY_DRAFTS=30`. Open: B3 (the
+model-free probe needs an allowed `docker run` path — `topology probe` has no `--apply` at this
+pin), the flip-back + promotion, and an optional repeat of the c8 arm.
 
 ---
 

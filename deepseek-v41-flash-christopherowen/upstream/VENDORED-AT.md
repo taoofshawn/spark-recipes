@@ -79,6 +79,15 @@ promotion — the promoted tree must say `main`, and the applier's default stays
 (`RECIPE_DEPLOY_BRANCH=dev` reproduces the validation tree). The branch value is not a serve
 input: it appears in no rendered launch, so flipping it changes only which commits may deploy.
 
+**The KV-padding override — `shapes.tp4-ring-4k.speculative.copy_drafts_max_drafts: 30`.** Upstream's
+`tp4-ring` carries `31`, which sizes the compressor-state ring to 64 rows and pads every KV block
+(issue #1391): the same 10.5 GiB pool held 10,394,503 tokens (9.91×) at `31` and 12,032,860
+(11.48×) at `30`, with c8 decode 22–27 % faster (measured 2026-12-10, `README.md` divergence row
+18). It is a **site-shape** override: the base `tp4-ring` keeps upstream's value, so upstream's
+qualified 64 KiB shape is untouched. The applier emits it only when `RECIPE_COPY_DRAFTS` is set, so
+reproduce this tree with **`RECIPE_DEPLOY_BRANCH=dev RECIPE_COPY_DRAFTS=30`** while the validation
+window is open (and `RECIPE_COPY_DRAFTS=30` alone after the flip-back).
+
 **1209 also brings a first-class site layer** — `config/site.json` may now carry `set{}` with
 `distributed.master_addr`, `host.home`, `host.fan_control`, `deployment.{path,repository,branch}`
 and the three socket interfaces, so those values need no `cluster.json` edit and no commit

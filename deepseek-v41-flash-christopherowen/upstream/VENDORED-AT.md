@@ -132,10 +132,30 @@ re-vendoring, check both: the CR scan in step 1 above, and the `100755` count in
 
 ## Upstream drift
 
-Rechecked **2026-12-09**, hours after the tag: `main` is **6 commits past the pin** (tip
-`235d3359`), all of them documentation/site polish from the same day — no `config/`,
+Rechecked **2026-12-09 evening**: `main` is **7 commits past the pin** (tip `5a108e99`), all
+documentation/site/TODO work plus `scripts/render_docs.py` — no `config/`,
 `upstreams.lock.json`, `releases/`, `docker/`, `requirements/` or `packages/` change. Nothing to
-re-pin.
+re-pin. Two of those doc commits matter to a reader of *this* tree:
+
+- **`docs/setup.md` §"9. Upgrading an existing site" was added after the tag**, so the vendored
+  copy does not have it. The procedure it documents (stop with the frozen profile, delete any
+  `roce_gid_index` from node maps, build/check/image/sync/start, and no cache clear needed) is
+  reproduced in the recipe's handoff and in `research.md`.
+- The tag's `docs/setup.md` shape table is wrong in two rows that `main` fixes: `tp1` and
+  `tp2-direct` hold **3.0 GiB** KV (not 8 GiB), and `tp3-triangle` runs **16** sequences (not 8).
+  Neither row is this lane's shape; the `tp4-ring` row (32 seqs / 16.5 GiB) is correct.
+
+**Filed against this release on the day it shipped** (all still open; none changes the build or
+the serve args, four change what the cut-over must watch):
+
+| issue | one line |
+|---|---|
+| [#1391](https://github.com/christopherowen/spark-ds41f/issues/1391) | `copy_drafts_max_drafts: 31` pads every KV block 227,840 → 262,144 B: 13.8 % less KV in the same pool. Hits us by inheritance: 10.5 GiB → ≈11.0M tokens, not ≈12.7M. |
+| [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388), [#1389](https://github.com/christopherowen/spark-ds41f/issues/1389) | The `SinkOutcome.CORRUPTED` quarantine path raises `msgspec.ValidationError` in the APIServer instead of isolating the request → rank 0 dies. |
+| [#1384](https://github.com/christopherowen/spark-ds41f/issues/1384) | `thinking_token_budget` silently ignored; `repetition_detection` server default dropped; `/v1/messages` `stop_reason` null on repetition stop. |
+| [#1387](https://github.com/christopherowen/spark-ds41f/issues/1387) | Strict `json_schema` decodes at ~half speed on a ring: grammar bitmask rows cross the control LAN (Wi-Fi here). |
+| [#1386](https://github.com/christopherowen/spark-ds41f/issues/1386) | At 60 sequences the greedy head's 256-row compact array overruns (Xid 13/43 in warmup). Out of scope at 16 sequences (96 rows). |
+| [#1366](https://github.com/christopherowen/spark-ds41f/issues/1366) | A specific amortisation prompt loops to the 32K cap on the `candidate-79` line; 1107 answered it. Ready-made quality probe. |
 
 Two upstream facts outlive this pin:
 
@@ -143,7 +163,7 @@ Two upstream facts outlive this pin:
   `prompt_ids` packed-ABI shape mismatch). Nothing in the 1209 notes claims it fixed. Keep
   `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint.
 - **#1036 is open** (XID 43 "unspecified launch failure" on all ranks, latency in the sparse
-  attention indexer's BF16 projection; last updated 2026-12-05). Plan for it: `bin/stop.sh`
+  attention indexer's BF16 projection; last updated 2026-12-09). Plan for it: `bin/stop.sh`
   captures the four logs before removing containers, because the engine log exists nowhere else.
 
 Beyond the pin (all unmerged work, do not adopt): #1369 (a TP3 1M 4 KiB shape runs out of KV

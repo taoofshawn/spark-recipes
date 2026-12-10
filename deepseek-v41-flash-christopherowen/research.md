@@ -923,6 +923,66 @@ this entry. Branch `dev`; prod still runs the 1120 tree until the owner promotes
 
 ---
 
+## 2026-12-09 (evening) — post-release recheck: six new 1209 issues, main +7 doc commits
+
+**what:** rechecked upstream (tags, releases, `main`, issue tracker) and the NVIDIA thread
+(`t384438`, pages 13–14) after the release, then updated the docs and wrote the bring-up handoff.
+No new tag and **no build or serve input moved**: the re-vendor stands as committed this morning.
+
+**upstream:**
+
+| check | result |
+|---|---|
+| releases / tags | no new tag; `spark-ds41f-1209` (2026-12-09 06:40Z) is still the newest release. Nothing after it |
+| `main` | **7 commits past the tag** (tip `5a108e99`): docs, the site pages, `TODO.md` and `scripts/render_docs.py`; no `config/`, `upstreams.lock.json`, `releases/`, `docker/`, `requirements/` or `packages/` change → nothing to re-pin |
+| tag-vs-main docs | the tag's `docs/setup.md` lacks §"9. Upgrading an existing site" (added after the tag) and carries two rows `main` fixes (`tp1`/`tp2-direct` KV 8 → 3.0 GiB; `tp3-triangle` 8 → 16 seqs). The `tp4-ring` row is correct |
+| new issues | **six filed against 1209 the day it shipped**, plus an external receipt (#1390). See the table in `README.md` and below |
+| forum `t384438` | #260 is the release announcement; #261–#263 are thanks; #262 reports running the four arms of the adaptive-verification ablation; #264 asks whether a bug-fix release is planned before year end (unanswered). **No 1209 defect report on the thread** |
+| checkpoint | unchanged (`1bae0e10`) |
+
+**the six new issues, and what each means here:**
+
+- **#1391 — `copy_drafts_max_drafts: 31` pads every KV block, 227,840 → 262,144 B (13.8 % less
+  KV).** Hits us by inheritance: our 10.5 GiB pool is **43,008 blocks ≈ 11,010,048 tokens
+  (10.50x)**, not the 12,667,392 tokens (12.08x) the 1126-era block stride gave. The mitigation
+  is `copy_drafts_max_drafts: 30` (32-row ring, original block size); an external four-node site
+  booted 30 clean on 1209 at 4 KiB (issue #1386 comment, 2026-12-09 23:12Z).
+- **#1388 / #1389 — the corruption quarantine crashes the APIServer.** `SinkOutcome.CORRUPTED`
+  puts a bare `str` where vLLM expects `RequestError`; `msgspec` decode fails and rank 0 dies, so
+  a request that used to be contained becomes a full-cluster outage. Proposed fix unmerged.
+  This changes the #1036 risk story: 1209's containment is not yet containment.
+- **#1384 — `thinking_token_budget` accepted and ignored; `repetition_detection` server default
+  dropped; `/v1/messages` `stop_reason` null on repetition stop.** Client-visible; the fixes are
+  one-liners *inside* `packages/spark_ds41`.
+- **#1387 — strict `json_schema` at ~half speed on a ring** because grammar bitmask rows cross
+  the control LAN. Our control plane is Wi-Fi, i.e. the slowest case.
+- **#1386 — at 60 sequences the greedy head's 256-row compact array overruns (Xid 13/43).**
+  Out of scope here: 16 seqs × (1+5) = 96 rows.
+- **#1366 — a specific amortisation prompt loops to the 32K cap on the candidate-79 line** while
+  1107 answered correctly. Ready-made quality probe, and the reason the handoff carries it.
+
+**decisions (recorded, deliberately not shipped in this change):**
+
+| # | decision | why |
+|---|---|---|
+| D-KV | keep `copy_drafts_max_drafts: 31` and the 10.5 GiB pool for the **first** boot; record the startup KV line; bench `30` versus `31` after the gates | it is a serving value, and the cut-over should move one variable at a time. Both outcomes have known expected numbers (11.0M vs 12.7M tokens) |
+| D-PATCH | do **not** patch `packages/spark_ds41` for #1384/#1388 now | any edit there changes `spark_ds41.tree`, a build input: the label must be re-derived on a node and re-pinned in both the lock and the source manifest. It would be a fifth site patch (O5) with its own label re-pin — a post-cut-over decision |
+| D-SEQ | keep `max_num_seqs` 16; never exceed ~42 without upstream's `max_rows=2048` kernel change | #1386's overrun threshold |
+| D-DOCS | do not cherry-pick `main`'s docs into the vendored tree | the tree is the tag, byte for byte; readers are pointed at `main` for the upgrade guide and the corrected shape rows |
+
+**handoff written:**
+`dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` — the spark-side runbook for an agent
+on another backend: preconditions, exact commands with expected outputs, gates with pass
+criteria, the known-fault watchlist, the two follow-up A/Bs, rollback, and the stop rules.
+
+**not done:** everything on the sparks. No build, no `cluster sync`, no boot, no container
+touched; the lane still serves `spark-ds41f:1120`.
+
+**files:** `README.md` (divergence row 18, the 1209 issue table, "Things that bite", "Where to
+read more"), `upstream/VENDORED-AT.md` §Upstream drift, the new handoff, this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
@@ -935,7 +995,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted** | the lane still serves `spark-ds41f:1120` from the 1120 tree. Every 1209 claim in the docs is static verification until the checklist in the 12-09 entry runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → distribute → `./bin/start.sh` → gates |
+| **1209 re-vendor** | committed 2026-12-09 on `dev`; `bin/spark doctor` → `configuration OK` on a stand-in checkout; **never built, distributed or booted**. The spark-side runbook is written: `dev-tools/handoffs/HANDOFF-ds41f-1209-bringup-20261209.md` | the lane still serves `spark-ds41f:1120` from the 1120 tree. Every 1209 claim is static until that handoff runs: `build prepare` must print the lock's own numbers (`vllm 19 / ebbddec2 / 84401625`, `sparknet 2 / c30a397d`, `spark_ds41 0.1.0 / f35e4da7`), then build → sync → `./bin/start.sh` → gates. **Owner must promote `dev` → `main` first**: the nodes deploy `main` |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |

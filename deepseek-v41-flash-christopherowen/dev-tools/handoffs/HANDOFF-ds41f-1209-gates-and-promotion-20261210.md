@@ -7,13 +7,15 @@ being wrong for this pin**, not the lane (see §7). This handoff splits the work
 
 | phase | what it needs | who |
 |---|---|---|
-| **A** | the lane serving; **no restart** | any agent, now |
-| **B** | a restart window (~5 min warm, the A/B may need a second) | any agent, when the owner says the lane is free |
+| **A** | the lane serving (no restart needed, but none forbidden) | any agent, now |
+| **B** | restarts (~5 min warm each, the A/B may need a second) | any agent, in the same run |
 | **C** | `dev` → `main` promotion | **owner**, then the agent does the node re-sync |
 
-**The lane may be carrying the owner's own traffic.** This cluster served the requesting session
-at 2026-12-10 00:00Z. **Never stop or restart it in Phase A, and start Phase B only on an explicit
-"the lane is free" from the owner.**
+**The cluster is yours for this run.** The owner hands this prompt over only when the lane is free,
+so **stop and restart the containers whenever the work needs it** — no permission step, no waiting
+for a window. Two expectations rather than gates: do the no-restart gates first so a restart is
+only spent when a gate or the A/B needs it, and record the KV line and the ready time for **every**
+boot, because that per-boot record is the evidence the promotion rests on.
 
 ## State when this handoff was written (2026-12-09 00:10Z)
 
@@ -33,10 +35,11 @@ at 2026-12-10 00:00Z. **Never stop or restart it in Phase A, and start Phase B o
 
 - **Only `./bin/start.sh`, `./bin/stop.sh`, `bin/spark` plans, and HTTP requests to `:8000`.** No
   `docker run`, no `docker rm`, no `--change-shape`, no hand-edits on a node.
-- **One restart per reason.** Every restart is a reason to re-read the KV line and the ready time.
+- **Restarting is allowed at any point in this run.** Spend restarts on reasons rather than reflex —
+  every boot must record its own KV line and ready time — but no permission step exists.
 - **Do not send `prompt_logprobs` or `echo`+`logprobs` to this lane** — #1356 kills the engine.
-- **The 993K prefill (A10) can kill the engine** (#1036). It is the only Phase-A gate that can
-  stop the lane; run it only with the owner's go-ahead.
+- **The 993K prefill (A10) can kill the engine** (#1036). That is acceptable in this run: capture the
+  logs with `bin/stop.sh` and bring the lane back. Run it after the cheaper gates.
 - **Never push `main` and never promote.** Phase C is the owner's.
 - Capture `docker logs` before any retry; `bin/stop.sh` already does it on the way down.
 
@@ -57,13 +60,15 @@ Expect: `dev` clean at `34475f2`; `spark-ds41f` up on `spark-ds41f:1209`; the mo
 changed the deployment.
 
 Take the hold (`~/spark-hold.json` on the head) with your own holder name, `heartbeat`, and the
-rule "Phase A gates on the serving 1209 lane; Phase B only on the owner's go"; remove it when you
-finish or hand back.
+rule "1209 gates, A/B and restarts under handoff HANDOFF-ds41f-1209-gates-and-promotion-20261210";
+remove it when you finish or hand back.
 
-## 2. Phase A — gates against the serving lane (no restart)
+## 2. Phase A — gates against the serving lane
 
 Run these against `http://10.69.43.170:8000/v1` (from the head, `127.0.0.1:8000`). Each row says
-what to send and what to record. **Nothing here restarts or stops anything.**
+what to send and what to record. **Run them first because they need no restart** — but if one of
+them kills the engine (A10 can), that is a normal outcome here: `bin/stop.sh` captures the logs and
+`./bin/start.sh` brings it back.
 
 | # | gate | how | pass / record |
 |---|---|---|---|
@@ -76,15 +81,15 @@ what to send and what to record. **Nothing here restarts or stops anything.**
 | A7 | structured output (#1387) | one `response_format: {"type":"json_schema", …}` call and one plain call of the same prompt length, 3 repeats each, `max_tokens 128` | valid JSON; record both median TTFTs (expect structured ≈2× slower: grammar rows cross the Wi-Fi control plane) |
 | A8 | steady state | `free -g`, `systemctl is-active spark-ds41f-memguard.service`, `journalctl -k --since -2h \| grep -Eic 'out of memory\|oom-kill\|killed process'` on all four | memguard active; swap not growing; **0** real OOM events. Note: the KV boilerplate line contains the word "OOM" — grep for the phrases above, not for `OOM` |
 | A9 | corruption / unhandled errors | on all four: `docker logs spark-ds41f 2>&1 \| grep -E "Traceback\|EngineDeadError\|msgspec.ValidationError"`; `journalctl -k --since -24h \| grep -Ei "xid (13\|43\|79\|119)"` | **0** matches. A `msgspec.ValidationError` is #1388 — report immediately, do not restart on your own |
-| A10 | long prefill (**owner's go needed**) | build a ~993K-token prompt (≈3.5 M characters of varied English ≈ 0.99 M tokens; verify with the `usage.prompt_tokens` the API returns), `max_tokens 32`, `temperature 0`. Sample `MemAvailable` before, during (every 5 s), after | completes; record `prompt_tokens`, TTFT, `MemAvailable` min, and whether the engine survived. **This is the only Phase-A gate that can kill the lane** (#1036) — if it dies, `bin/stop.sh` captures the logs and Phase B's restart brings it back |
+| A10 | long prefill | build a ~993K-token prompt (≈3.5 M characters of varied English ≈ 0.99 M tokens; verify with the `usage.prompt_tokens` the API returns), `max_tokens 32`, `temperature 0`. Sample `MemAvailable` before, during (every 5 s), after | completes; record `prompt_tokens`, TTFT, `MemAvailable` min, and whether the engine survived. **This gate can kill the engine** (#1036): if it dies, `bin/stop.sh` captures the logs, `./bin/start.sh` brings the lane back, and the result is recorded as "died at N tokens" rather than judged away |
 | A11 | throughput (optional) | after ≥30 min of serving, one `c1` and one `c8` decode sample (Sonar or a simple loop; record output tok/s) | record only; no target. Compare with the 1120 lane's receipts on `dev` (`site/bench/`) |
 
 **Do not run:** any `prompt_logprobs` / `echo`+`logprobs` request (#1356); any request that
 mounts >67 images (the profile's cap); any `--change-shape` or second lane.
 
-## 3. Phase B — restart window (only on the owner's "the lane is free")
+## 3. Phase B — restarts and the A/B (do this in the same run)
 
-Everything in Phase B costs a restart. Do it in one sitting, in this order, and re-record the KV
+Everything in Phase B costs a restart. Do it in one sitting after Phase A, and re-record the KV
 line and ready time after each boot.
 
 ### B1 — the `#1391` copy-draft A/B (the one decision this window exists for)

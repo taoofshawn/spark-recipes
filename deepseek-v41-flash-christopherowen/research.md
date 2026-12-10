@@ -1171,6 +1171,47 @@ the decisions — or in this file.
 
 ---
 
+## 2026-12-10 — Phase A + B run on `dev`: the #1391 A/B landed, and one gate could not be run
+
+**what:** the gates handoff (`HANDOFF-ds41f-1209-gates-and-promotion-20261210.md`) was executed in one
+run by the agent holding the window (`~/spark-hold.json` holder `agent-lead-ds41f-1209-gates-20261210`,
+removed at the end). Phase A ran against the boot already serving; Phase B took four boots. The full
+record is `dev-tools/handoffs/REPORT-ds41f-1209-gates-and-ab-20261210.md`. **Phase C was not touched**:
+no flip-back, no promotion, nothing pushed to `main`, nothing committed on a node.
+
+**measured before/after:** the `copy_drafts_max_drafts: 30` block on `shapes.tp4-ring-4k` (commit
+`31dc04e`, applier knob `RECIPE_COPY_DRAFTS` default-unset in `ad46f23`) took on boot #2 and moved the
+KV line from **10,394,503 tokens / 9.91×** to **12,032,860 / 11.48×** — **+15.77 %**, and within **830
+tokens (0.007 %)** of the 1120/1126 reference line, so #1391's padding is gone at this pin. Post-warm
+decode did not regress: c1 **92.96 → 92.96 tok/s**, c8 per-request **51.5 → 63.05 tok/s** (+22.4 %), c8
+aggregate **≈343 → ≈434 tok/s** (+26.6 %), c8 median TTFT **0.448 → 0.331 s**. Steady `MemAvailable`
+head 22.2 GiB before / 22.2 GiB min during the 1.01 M-token prefill / 22.7 GiB after; workers
+23.9–24.4 GiB; swap unused; zero real-OOM phrases, zero Traceback/EngineDeadError/msgspec, zero Xid
+13/43/79/119 on all four. **Decision: keep 30** — capacity reproduces and the discriminator cell moved in
+the favourable direction. Ready times per boot: +83.9 s (Phase A's warm boot), **+317.1 s** (the A/B boot,
+JIT recompile of the affected kernels), +83.2 s (B2 idempotence, KV line identical, no container left),
++81.7 s (hand-back). #1384 stands (a `thinking_token_budget: 50` call spent 17,746 reasoning tokens);
+#1387 stands (structured median TTFT 0.457 s vs plain 0.213 s = 2.14×); A5 answered #1366 correctly
+without looping to the cap; A10 completed at **1,012,108 prompt tokens**, TTFT **143.9 s**, engine alive
+after — it did not die at any token count.
+
+**gotchas:** B3 could not be executed under this run's rules — `bin/spark topology probe` takes no
+`--apply` at this pin (only `-h`, `--master-port`, `node`), so the model-free ring check can only be run
+by executing its rendered `docker run` on each node, and it needs all four ranks up at once. The gid gate
+PASSes from the head; G5/G9 stay unanswered for good until the owner runs the probe or names an allowed
+path. Second: `site-values.py` is not idempotent when re-run on an already-applied tree — it appends its
+site note to `shapes.tp4-ring.notes` a second time (caught and reverted before committing); verified in a
+scratch run that, with `RECIPE_DEPLOY_BRANCH=dev RECIPE_COPY_DRAFTS=30`, it otherwise reproduces the
+committed block byte for byte. Third: the TileLang "process-based prepare fell back to threads" line is a
+designed fallback — one match in the cold-compile capture, none on any warm boot in this run; recorded,
+not chased.
+
+**files:** `dev-tools/handoffs/REPORT-ds41f-1209-gates-and-ab-20261210.md`,
+`dev-tools/vendor/appliers/site-values.py`, `upstream/config/cluster.json`, this entry. The lane is
+handed back serving from `dev` @ `31dc04e` on all four nodes.
+
+---
+
 ## Template for the next entry
 
 ```markdown

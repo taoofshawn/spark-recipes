@@ -749,6 +749,9 @@
         "kv_cache_memory_bytes": 11274289152,
         "prefix_cache_retention_interval": 8192
       },
+      "speculative": {
+        "copy_drafts_max_drafts": 30
+      },
       "notes": "site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, 8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory saver. Unqualified: no release benchmark covers this site shape."
     }
   }

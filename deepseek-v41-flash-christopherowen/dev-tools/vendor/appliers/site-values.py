@@ -31,6 +31,11 @@ SUB = "deepseek-v41-flash-christopherowen"
 BRANCH = os.environ.get("RECIPE_DEPLOY_BRANCH", "main")
 SOCKETS = "wlP9s9"
 SITE_SHAPE = "tp4-ring-4k"
+# The #1391 mitigation for this site shape: `copy_drafts_max_drafts` caps the draft-copy padding,
+# which is what costs the KV pool its capacity at this pin (10,394,503 tokens instead of the
+# 12,033,690 the same 10.5 GiB pool measured on 1120/1126). Reproduce this tree with
+#   RECIPE_COPY_DRAFTS=30 python3 site-values.py config/cluster.json
+COPY_DRAFTS = int(os.environ.get("RECIPE_COPY_DRAFTS", "30"))
 
 p = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "config/cluster.json")
 d = json.loads(p.read_text(encoding="utf-8"))
@@ -93,6 +98,7 @@ d["shapes"][SITE_SHAPE] = {
         "kv_cache_memory_bytes": 11274289152,
         "prefix_cache_retention_interval": 8192,
     },
+    "speculative": {"copy_drafts_max_drafts": COPY_DRAFTS},
     "notes": ("site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, "
               "8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory "
               "saver. Unqualified: no release benchmark covers this site shape."),

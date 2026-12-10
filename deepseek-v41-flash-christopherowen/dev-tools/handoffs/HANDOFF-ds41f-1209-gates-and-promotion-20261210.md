@@ -132,12 +132,15 @@ node with commands rendered by `bin/spark topology probe`:
 
 ```bash
 cd ~/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream
-python3 bin/spark topology probe --help          # then the rendered per-rank commands
+python3 bin/spark topology probe <node>          # prints the rank's docker run
 ```
 
-Run it with the lane stopped, one process per node, capture the exit status and the output. This
-is the gate that actually proves the TP communicator across the ring; if it passes, G5/G9 are
-answered for good and no log-marker grep is needed.
+`topology probe` has no `--apply` at this pin, so executing it means running the rendered
+`docker run --rm --name=spark-collective-probe` on each node with the lane stopped and all four
+ranks up at once. **That run has its own handoff — follow
+`HANDOFF-ds41f-1209-b3-collective-probe-20261210.md`** (it grants the one `docker run` allowance,
+gives the start order and the pass criteria, and covers the restart afterwards). This is the gate
+that actually proves the TP communicator across the ring; a pass closes G5/G9 for good.
 
 ### B4 — optional: image-copy speedup for future syncs
 

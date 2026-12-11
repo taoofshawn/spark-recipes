@@ -426,3 +426,28 @@ matches the pin.
 CUDA True. Fan EC-refused on all four (recorded; fan_control stays false; F4 caveat applies to
 bench comparability). The tp4-ring flip sequence is next (runbook §4): regenerate, flip lane.env,
 restart, proxy, doctor, bench.
+
+### GB10 CLOCK LATCH — ALL FOUR NODES (2026-12-11, ~23:00)
+
+**The work order's §5.2 escalation happened, fleet-wide.** First `tp4-ring` boot reached API-ready
+(+356 s) and served 200s, but `doctor --live` errored: every GPU at 513–702 MHz / 4–6 W at rest;
+under a matmul probe they read **611 / 656 / 702 / 611 MHz at 11–12 W, P0, no clock-event reason,
+no driver error** — the exact §5.2 latch signature on all four nodes, after the EC/SoC/PD firmware
+updates (Phase A). Warm reboots do NOT clear this (EC keeps power through them); **removing AC for
+≥1 minute per node is the only documented fix.** Lane stopped (`bin/stop.sh`, 0 containers).
+
+Phase B's `configure-time-sync` removed the *documented cause* (the kernel RTC write), but the
+latch mechanism has other triggers — the recovery.md correlate here is "right after firmware
+updates", which is exactly this fleet's state (BIOS 0ACUM018→028, EC 508→d07, SoC b0b→e0f, PD
+516→519, CX7 4028→501002 on three nodes). All four went through the SAME capsule set; all four
+latched. Not correlated with the saver/fan modules (6d24 latched checks were done pre-panic;
+all four latched regardless of module order).
+
+**Owner action required (hands on power, one node at a time):** for each node — shut down
+(`sudo poweroff` from SSH), unplug AC for ≥1 minute, plug back in, power on, wait for SSH.
+Verify per node: idle ~250 MHz is FINE (P8 idle); the test is `doctor --live` after the fleet is
+back, or the load probe (1980+ MHz under matmul = healthy).
+
+**After the AC walk, the resume is exactly H4 onward:** `bin/start.sh` (tp4-ring @ d038695,
+`site agrees`, no unqualified flag) → KV line (expect ≈16.5 GiB / 32 seqs; boot line printed
+16,126,901 tokens / 15.38× on the latched boot — recheck after power cycle) → doctor → bench.

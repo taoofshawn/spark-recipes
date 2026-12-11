@@ -212,7 +212,7 @@
     "ready_timeout_seconds": 3600
   },
   "kernel_backend": "tilelang",
-  "default_shape": "tp4-ring-4k",
+  "default_shape": "tp4-ring",
   "shapes": {
     "tp4-ring": {
       "notes": "Four nodes in a cable ring (two ConnectX-7 paths per neighbour); NCCL settings are sparknet's tp4-ring profile. 32 concurrent streams (CUDA graphs up to 192 rows), 16.50 GiB KV pool (17.86x 1M contexts), calibrated IRLS adaptive verification (row cost 0.035), and L2 prefetch band 17-32=10. Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), control sockets on wlP9s9.",

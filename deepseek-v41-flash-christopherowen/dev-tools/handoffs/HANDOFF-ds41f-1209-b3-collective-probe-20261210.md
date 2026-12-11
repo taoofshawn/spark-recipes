@@ -5,11 +5,12 @@
 > but unavailable; refusing a fallback-only pass") before any collective check. The tag contradicts
 > itself: `scripts/probe_collectives.py:151` reads `communicator.sparknet_ar_comm`, while
 > `candidate-81/vllm/0002-…patch` assigns `self.roce_ar_comm`, and no other code defines the former.
-> sparknet v0.6.0's adapter has every attribute the probe uses, so a probe with the corrected name
-> would exercise the real transport. The run itself is in `REPORT-ds41f-1209-b3-probe-20261210.md`
-> and the analysis in `research.md` (2026-12-10, later). **A re-run must use the corrected probe**
-> (a `/tmp` copy with line 151 changed, mounted in place of the repo file) — see "Re-run, corrected"
-> below. The rest of this document (window, start order, teardown, restart) still applies.
+> sparknet v0.6.0's adapter has every attribute the probe uses (including `self.disabled`), so a
+> probe with the corrected name exercises the real transport — the one-line fix, `sed` and `diff`
+> were validated on 2026-12-10. The run itself is in `REPORT-ds41f-1209-b3-probe-20261210.md` and
+> the analysis in `research.md` (2026-12-10, later). **The corrected re-run, the c8 repeat and the
+> `transfer_host` measurement now live in `HANDOFF-ds41f-1209-b3-rerun-transfer-20261210.md`** —
+> use that one; the window/start-order/teardown/restart content below still applies.
 
 **This is the only gate the 1209 validation left unrun.** Everything else is recorded in
 `REPORT-ds41f-1209-gates-and-ab-20261210.md` and reviewed in `research.md` (2026-12-10). B3 needs

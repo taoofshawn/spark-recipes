@@ -1157,6 +1157,80 @@ this entry.
 
 ---
 
+## 2026-12-10 (night) — B3 re-run: the probe fix works, the check crashes; c8 magnitude not established; `transfer_host` wins 8×
+
+**what:** the re-run window (`REPORT-ds41f-1209-b3-rerun-20261210.md`) executed all three phases:
+the corrected-probe B3 re-run, two new c8 samples, and the CX7 copy measurement that justified
+wiring `transfer_host`. Lane down only for B3 (19:37–19:39 ET), restored ready in **+79.5 s** with
+KV **12,032,860 / 11.48×**; nothing promoted.
+
+**B3 — still a fail, but a different and more informative one.** With line 151 corrected
+(`getattr(..., "sparknet_ar_comm", None) or getattr(..., "roce_ar_comm", None)`), every rank clears
+the transport gate, resolves the adapter, compiles the one-shot kernels (`oneshot_allreduce`,
+`oneshot_reducescatter`, `oneshot_allgather`, `oneshot_exchange`) and gets through the control
+all-reduce/broadcast — then **all four die inside the first eager check** with
+`torch.AcceleratorError: CUDA error: unspecified launch failure` at `torch.cuda.synchronize()` in
+`verify(collect())`. No rank printed the pass JSON, so the one-shot transport identity is still
+unproven. What this changes: the attribute-name diagnosis is confirmed and fixed; the failure moved
+from "no adapter" to "the adapter's first real collective".
+
+**checked by the captain, and it narrows the cause:** there is **no Xid and no NVRM line on any of
+the four nodes** in the window (`journalctl -k`, 00:00–01:00Z, all four: 0) — so the launch failure
+did not come with a driver-reported GPU fault, which makes a driver/GPU fault hypothesis weak and a
+probe-construction hypothesis stronger. The probe container differs from the engine in ways that
+could matter, none of them tested yet: it has **no `/cache` mount** while its env still points
+`TILELANG_CACHE_DIR`/`CUDA_CACHE_PATH`/`TRITON_CACHE_DIR`/`VLLM_CACHE_ROOT` under `/cache`; it runs
+`--memory=12g --shm-size=256m` against the engine's `--memory=112g --shm-size=16g`; and the probe
+**forces `set_custom_all_reduce(True)`** where the engine takes it from config. Equally relevant in
+the other direction: the *serving* engine at 1209 really does use the one-shot path — its TileLang
+0.1.16 cache holds 32 `oneshot` kernel artifacts and `/opt/sparknet/roce/roce_proxy-<hash>.so` is
+compiled in the container — and it serves correctly under every Phase A/B gate, including a 993K and
+a 1.01M-token prefill. So B3's failure is very likely probe-specific, not lane-specific.
+
+**recommendation:** report both probe bugs upstream (the attribute name — confirmed; the crash in the
+first eager check — with the run's logs and the no-Xid finding) and treat B3 as **unproven, not
+failed-transport**. It should not block the promotion by itself, but the promotion note must say the
+one-shot collectives were never qualified by the standalone probe at this pin.
+
+**c8 — the earlier +22–27 % is not established; retract the magnitude, keep the KV basis.** This
+window's two samples used a client that divides by `total` (TTFT included), the 2026-12-10 Phase B
+client subtracted TTFT — so the rows are not comparable, and the runner said so. The captain ran a
+controlled sample on the current boot that reports **both** methods from the same requests:
+
+| sample (drafts `30`) | boot age | method A (TTFT subtracted) | method B (total) |
+|---|---|---|---|
+| Phase B, boot #2 (2026-12-10) | warm | 63.05 (63.02–63.09) | ≈52.6 (derived) |
+| pre-window (this window) | ~9 h | ≈65 (derived) | 54.20 (54.16–54.24) |
+| post-B3 boot | +34 min | ≈44 (derived) | 36.27 (36.24–36.31) |
+| current boot, controlled sample | ~1.6 h | **56.73 (53.89–59.61)** | **47.46 (44.90–50.01)** |
+
+The two methods differ by exactly the TTFT share (0.47 s of 2.85 s ≈ 16 %), so they are reconcilable;
+what is not reconcilable is the **boot-age spread: the same arm reads ≈44, ≈57 and ≈65 tok/s per
+request** at 34 min, 1.6 h and 9 h of serving. The single `31`-arm sample (51.49) sits inside that
+band, so the decode comparison does not survive boot-level replication. **`copy_drafts_max_drafts: 30`
+stays for one reason only: the KV capacity, which is deterministic (+15.8 %, 10.39M → 12.03M tokens,
+on the 1120/1126 line).** The README's +22–27 % decode claim is corrected in this commit; a decode
+A/B worth trusting would need both arms sampled at the same boot age with one client (Sonar), which
+is a separate experiment.
+
+**`transfer_host` — the clear win of the window.** 1 GiB from the head: LAN 21.92 s (rank 1) /
+18.97 s (rank 3) against CX7 **2.71 s / 2.69 s** — **8.1× / 7.0×**. Wired for ranks 1 and 3
+(`48b43a8`), rank 2 keeps the LAN (no direct cable). Verified: the map reproduces byte-identically
+from `nodes-map.py`, `doctor` is `configuration OK` on all four nodes, `render` sha is unchanged
+(`e5e21eba…`), and the `build distribute` plan prints `ssh sdrew@10.10.1.2` / `…@10.10.4.4` with rank 2
+by name. The 5,975 s copy leg becomes ~12 minutes at this ratio.
+
+**two execution artifacts worth keeping:** `bin/stop.sh` reads stdin, so piping a script into it
+swallows the rest of the block (the runner hit this on its first attempt); and the re-run handoff's
+`sed` replaced the *relative* mount token inside the render's absolute path, producing
+`…/upstream//tmp/…` (Docker then creates an empty directory) — the mount source must be replaced as a
+whole token. Both are fixed in the handoff and in this entry so the next runner does not repeat them.
+
+**state:** lane serving `spark-ds41f:1209` on `dev` @ `48b43a8` (all four nodes, clean), KV
+`12,032,860 / 11.48×`, hold removed, `main` untouched, nothing promoted.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
@@ -1169,7 +1243,7 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `31dc04e`). Phase A gates A1–A11 all pass, including a **1,012,108-token prefill the engine survived** (TTFT 143.9 s, `MemAvailable` min 22,219 MB) and a clean error/Xid sweep. Phase B adopted `copy_drafts_max_drafts: 30` — KV **10,394,503 → 12,032,860 tokens (9.91× → 11.48×, +15.8 %)**, c8 +22–27 %, c1 unchanged — and proved restart idempotence (+83.2 s, identical line, no leftover container). **B3 ran (2026-12-10 09:34–09:36 ET) and failed at the probe's own oneshot gate**: the tag's `probe_collectives.py` reads `sparknet_ar_comm` while its vLLM patch assigns `roce_ar_comm`, so no rank reached a check. The NCCL ring side was proven healthy in the same run | `main` is untouched and not promoted. **Delegated in `dev-tools/handoffs/HANDOFF-ds41f-1209-b3-rerun-transfer-20261210.md`:** the corrected-probe B3 re-run (one ~10 min lane-down window), the c8 boot-to-boot repeat, and the CX7 `transfer_host` measurement. After that: the flip-back commit + promotion (owner) and the node re-sync on `main` |
+| **1209 re-vendor** | **built, synced and serving on `dev`** (`spark-ds41f:1209`, image `b5dab2dd78…`, all four nodes, `dev` @ `48b43a8`). Phase A gates A1–A11 all pass, including a **1,012,108-token prefill the engine survived** (TTFT 143.9 s, `MemAvailable` min 22,219 MB). Phase B adopted `copy_drafts_max_drafts: 30` on the **KV capacity** (+15.8 %, 10,394,503 → 12,032,860 tokens / 9.91× → 11.48×; the decode claim is retracted — 44–65 tok/s per request across boot ages). `transfer_host` measured **8.1× / 7.0×** over CX7 and wired for ranks 1 and 3. **B3 remains unproven:** the corrected probe (attribute-name fix confirmed) clears the transport gate and compiles the one-shot kernels, then all four ranks die in the first eager check with `CUDA_ERROR_LAUNCH_FAILED` and **no Xid on any node** | `main` untouched, nothing promoted. Next, owner's call: (a) promote on the evidence we have, noting one-shot collectives were never qualified by the standalone probe, or (b) hold for an upstream fix / a probe investigation first. Also open: the upstream issue for the two probe bugs, and a decode A/B done properly (both arms, one boot age, Sonar) |
 | **1126 re-vendor** | superseded by 1209 without ever being built | nothing to do; 1209 replaces it, and the 1120 image stays as the rollback |
 | **`host.home` → `$HOME`** (setting 1) | **adopted 2026-12-06** (`6371047`), still the pin's value at 1209 | nothing left to verify statically; the next boot exercises it |
 | **`site.json` `set{}` migration** (R2) | **available at 1209, deferred by choice** — doing it in the same change as an engine re-base would put two variables in flight, and `bin/start.sh`'s drift check reads `cluster.json` directly | a recipe-only change of its own: move `master_addr`, `home`, `deployment.*` and the socket names into `set{}`, then point the drift check at the resolved configuration |

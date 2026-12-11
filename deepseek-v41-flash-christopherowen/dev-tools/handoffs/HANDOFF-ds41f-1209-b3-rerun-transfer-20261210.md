@@ -1,5 +1,25 @@
 # HANDOFF — B3 re-run with the corrected probe, the c8 repeat, and `transfer_host`
 
+> **STATUS 2026-12-10 21:00 ET: this window ran.** Results in `REPORT-ds41f-1209-b3-rerun-20261210.md`
+> and the analysis in `research.md` (2026-12-10, night). Short version: the corrected probe clears the
+> transport gate and compiles the one-shot kernels on every rank, then **all four ranks die inside the
+> first eager check** (`CUDA error: unspecified launch failure`) with **no Xid/NVRM on any node** — so
+> B3 is *unproven*, not proven-broken, and the serving engine demonstrably uses the one-shot path. The
+> `sed` block below is corrected (the first run's version produced a broken mount); the c8 rows in
+> that report are not comparable across clients (methods A/B), and `transfer_host` was measured and
+> wired (`48b43a8`). A future re-run needs new information about the crash, not another blind pass.
+
+**Next diagnostic for the crash (cheap, one window, needs the owner's go).** The run that matters
+crashed in the **first eager** `verify(collect())` (not in a graph), after the one-shot kernels
+compiled, with no Xid on any node. The probe has a `--lengths` flag (default
+`5120 30720 245760 1048576`) that sets the message sizes for its checks: run it once with
+`--lengths 64` appended to the *rendered* command (the only change), still with the corrected probe
+copy. If small messages pass, the failure is shape-dependent and points at a one-shot kernel's size
+assumption — that is upstream's to fix, but it identifies the culprit. If it fails at 64 bytes too,
+the one-shot path in a standalone process is broken at this pin regardless of size, and the serving
+engine's use of it needs a second look (it demonstrably compiles the kernels and serves, so the two
+would then disagree and that disagreement is the finding).
+
 **Owner's scope for this window:** the last open validation gate plus two follow-ups.
 
 | phase | what | lane down? | time |
@@ -61,7 +81,11 @@ sed 's/getattr(communicator, "sparknet_ar_comm", None)/getattr(communicator, "sp
   scripts/probe_collectives.py > /tmp/b3-probe-corrected.py
 diff scripts/probe_collectives.py /tmp/b3-probe-corrected.py          # must show exactly one line: the adapter = ...
 python3 bin/spark topology probe "$NODE" 2>/dev/null | tail -1 > /tmp/b3-probe.sh
-sed -i 's#scripts/probe_collectives.py:/probe.py:ro#/tmp/b3-probe-corrected.py:/probe.py:ro#' /tmp/b3-probe.sh
+# replace the WHOLE --volume token: the render prints an absolute path, so a substring match on
+# `scripts/probe_collectives.py:/probe.py:ro` would leave `…/upstream//tmp/…` (Docker then creates
+# an empty directory and python3 reports "can't find '__main__' module").
+sed -i -E 's#--volume [^ ]*probe_collectives\.py:/probe\.py:ro#--volume /tmp/b3-probe-corrected.py:/probe.py:ro#' /tmp/b3-probe.sh
+grep -o -- '--volume [^ ]*' /tmp/b3-probe.sh                          # must be exactly /tmp/b3-probe-corrected.py:/probe.py:ro
 echo "$NODE: overrides=$(grep -c b3-probe-corrected /tmp/b3-probe.sh) $(grep -o -- '--rank [0-9]' /tmp/b3-probe.sh)"
 ```
 

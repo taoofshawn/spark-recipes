@@ -16,6 +16,7 @@ set -euo pipefail
 HOLD_PKGS="linux-image-7.0.0-1019-nvidia-64k linux-modules-7.0.0-1019-nvidia-64k \
 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k linux-headers-7.0.0-1019-nvidia-64k \
 linux-tools-7.0.0-1019-nvidia-64k linux-image-7.0.0-1019-nvidia linux-modules-7.0.0-1019-nvidia \
+linux-modules-nvidia-580-open-7.0.0-1019-nvidia \
 dgx-spark-ota-update-meta \
 nvidia-kernel-common-580 nvidia-utils-580 nvidia-compute-utils-580 nvidia-kernel-source-580-open \
 libnvidia-cfg1-580 libnvidia-common-580 libnvidia-compute-580 libnvidia-decode-580 \

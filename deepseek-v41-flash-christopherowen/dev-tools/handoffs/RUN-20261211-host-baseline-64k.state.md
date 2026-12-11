@@ -191,3 +191,52 @@ operator step, guarded append, identical on all four) → key staged with
 **Next: the one human step (§5.1)** — MokManager enrollment at each node's console during the
 reboot. Keystrokes: **Enroll MOK → Continue → Yes → password `Ds41f-64k-MOK-20261211` → Reboot**.
 Agent reboots the nodes one at a time (workers first) and verifies `--list-enrolled` per node.
+
+**E4 outcome (2026-12-11): owner BLOCKED the enrollment** — no keyboard/monitor connected; the
+run proceeds on the work order's §5.1 contingency. Consequences:
+
+- **Fan control (E2/E3) stops at the staging point.** Nothing was registered in DKMS (the script
+  exits before `dkms add`), so no half-state: key pair + `framework.conf` signing lines persist
+  and the staged MOK keys remain staged (`--list-new` still shows them). After a later enrollment,
+  re-running `sudo scripts/install-fan-control` completes E2/E3, then `scripts/install-memory-saver`
+  completes F. `host.fan_control` stays `false` (bench numbers not comparable with fan-curve
+  references — upstream follow-up F4).
+- **Memory saver (F) is blocked** — it refuses to run until the key is enrolled. No F steps done.
+- **`tp4-ring` cannot serve** (it requires the memory saver). The lane serves the **retained
+  4 KiB fallback on the repointed `tp4-ring-4k` rollback shape** (kernel `7.0.0-1019-nvidia`,
+  4096 pages, no saver — the shape G1.2 builds for exactly this).
+- **Phase G runs in contingency form:** `RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30`
+  reproduces the served tree; `site/lane.env` stays `tp4-ring-4k` + `SHAPE_UNQUALIFIED=1` (no flip
+  to `tp4-ring`). GRUB is repointed from the 64 KiB default to the retained 4 KiB entry on all
+  four and the nodes reboot (lane already down), so the hosts match the served shape.
+- **OPEN ITEM (owner action needed):** enroll the staged MOK at four consoles
+  (Enroll MOK → Continue → Yes → `Ds41f-64k-MOK-20261211` → Reboot), then: re-run
+  `install-fan-control` on all four, `install-memory-saver` on all four, verify packing `Y`,
+  repoint GRUB to the 64 KiB entry, `RECIPE_SHAPE` unset (→ `tp4-ring`) + regenerate +
+  `SHAPE_UNQUALIFIED=0`, restart, bench. Tracked in `research.md`'s watchlist (Phase H).
+
+### Parking reboot — fallback kernel + swap repair (2026-12-11, all four)
+
+GRUB pin repointed to the retained `7.0.0-1019-nvidia` entry on all four (`zz-spark-kernel-trial.cfg`,
+`update-grub`, workers first), rebooted. **All four now: `7.0.0-1019-nvidia` / 4096 / `kho=off` /
+driver `580.178.04` / memory service active / `/swap.img` active (16G)**; `/swap-64k.img` remains
+on disk inactive; BootOrder ubuntu-first everywhere.
+
+Two things a resumer must know:
+
+1. **The fallback kernel needs its own NVIDIA modules package.** `linux-modules-nvidia-580-open-7.0.0-1019-nvidia`
+   (`7.0.0-1019.19~24.04.2+2`) was NOT part of C3 (the work order installs only the image) — a
+   fallback boot without it has NO GPU driver (`nvidia-smi` fails). Installed + held on all four
+   (23 holds now); `hold-existing.sh` updated (dev `8228a95`).
+2. **`/swap.img` swap-header anomaly (writer unidentified, one-time per node).** Each node's FIRST
+   64 KiB boot left `/swap.img` reformatted with a **64 KiB swap signature** (mtime = that boot,
+   before any site tooling existed; `configure-swap` never touches `/swap.img`; no systemd unit,
+   init script or cron references mkswap — the writer is in binary/boot code not found). On the
+   fallback boot the memory service then fails (`swapon: swap format pagesize does not match`)
+   and NO swap is active. **Repair on any fallback boot:** `sudo mkswap /swap.img && sudo
+   systemctl start spark-ds41f-kernel-memory.service`. Harmless on 64 KiB boots (the service uses
+   `/swap-64k.img`; `/swap.img` is `noauto`). Applied on all four; service `active`, swap active.
+
+Also: running `mkswap` on `/swap.img` while it is still **active** silently fails (observed on the
+three nodes still on the 64 KiB kernel) — deactivate first (`swapoff`) or repair after the
+fallback boot.

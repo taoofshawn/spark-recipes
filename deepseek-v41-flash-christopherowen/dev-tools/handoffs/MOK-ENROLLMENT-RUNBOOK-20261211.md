@@ -61,6 +61,11 @@ done        # expect 0 on every line
 
 ## 1. Pre-flight per node (SSH, from the workstation — no KVM needed for this)
 
+**GRUB pins were already repointed to the 64k entry on all four** (2026-12-11, when the fleet was
+brought down for this window) — the step below is a verification only. Staging is also live on
+all four (`--list-new` = 1). If a node reads 0 (an unattended boot discards the request), re-stage
+with the one-liner.
+
 ```bash
 # confirm the signing key is staged for the next boot
 ssh spark-6d24.shawndo.intra 'sudo mokutil --list-new'
@@ -155,6 +160,9 @@ done
 
 # restart + bench
 ./bin/start.sh
+# the model-name-proxy does not auto-start after the head's reboot:
+ssh spark-0f0b.shawndo.intra 'cd ~/code/spark-recipes/model-name-proxy && docker compose --env-file .env up -d'
+ssh spark-0f0b.shawndo.intra 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4000/v1/models'   # 200, model spark-llm
 ssh spark-0f0b.shawndo.intra 'cd ~/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream && \
   bin/spark --cluster-config config/cluster.json doctor --live'                 # expect no kernel/saver findings
 ssh spark-0f0b.shawndo.intra 'cd ~/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream && \

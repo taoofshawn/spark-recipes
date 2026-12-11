@@ -337,3 +337,20 @@ Yes → `Ds41f-64k-MOK-20261211` → Reboot.
 — every unattended boot discards the pending request. Before each KVM session, re-run the §1
 `--list-new` check from the runbook; if a node reads 0, re-stage with the one-liner there (the key
 pair never expires).
+
+### Fleet handoff for the KVM window (2026-12-11, evening)
+
+Owner will run the four enrollments one node at a time when the WiFi KVM devices arrive
+(runbook: `dev-tools/handoffs/MOK-ENROLLMENT-RUNBOOK-20261211.md`). Fleet prepped:
+
+- **Lane DOWN**: `bin/stop.sh` → 0 containers on all four, memguards inactive. (The launcher-stop
+  delegation still prints its known Windows path error; removals verified directly.)
+- **GRUB pins pre-repointed to the 64k entry on all four** (`zz-spark-kernel-trial.cfg`,
+  `update-grub`, verified) — each enrollment reboot boots straight into 64 KiB; one console screen
+  per node. NOTE: any unattended reboot during this window boots a node into 64k WITHOUT the
+  saver — that node serves nothing until its enrollment + installs complete; the fleet is down
+  anyway, and the runbook's per-node order absorbs it.
+- **Staging verified**: `--list-new` = 1 on all four; `/swap-64k.img` present (16 GiB) on all four.
+- Agent side after each node's enrollment: install-fan-control → enable service →
+  install-memory-saver → packing `Y` → CUDA check (runbook §3). Fleet finish (§4): regenerate
+  `tp4-ring`, flip lane.env, restart, proxy up, doctor, bench.

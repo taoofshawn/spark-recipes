@@ -1286,7 +1286,7 @@ the decisions — or in this file.
 | **`cpu-clocks.service` has never survived a reboot** | installed 2026-11-27, applied live; uptime is 4 weeks 1 day at 2026-12-06, so no boot has tested it. `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or post-boot check exists** | after any reboot or DGX OS OTA the P-core cap and `auto_select=0` may silently revert, and nothing reports it. Verify with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
 | `cpu-clocks.service` has no source of truth in this repo | node-local file; the playbook lives in `ansible-sparks` | a reimaged node loses the cap entirely |
 | GPU lock changed `-lgc 250,2100` → `250,2000` | live on all four, undocumented in this repo | every number since 2026-11-28 is at ~1976 MHz, not ~2073; the pre-cap `2026-11-22` receipt is reference-only |
-| 64 KiB kernel + memory-saver | `doctor --live` recommends both; **deliberately not adopted** (D5) | the lane stays `--unqualified-shape`. Adopting them is a host-wide change (kernel line + out-of-tree DKMS module), not a recipe edit |
+| 64 KiB kernel + memory-saver | **hosts migrated 2026-12-11** (kernel pair installed, `kho=off`, driver 580.178.04, swap/policy); the saver and fan module cannot load until the owner enrols the staged MOK key at a console, so the lane is **parked on the 4 KiB fallback + `tp4-ring-4k`** | after the enrollment: `install-fan-control` → `install-memory-saver` → GRUB to the 64 KiB entry → `RECIPE_SHAPE` unset → `SHAPE="tp4-ring"`, `SHAPE_UNQUALIFIED=0` → bench. See the 2026-12-11 entry |
 | 8 other `doctor --live` WARNs | NVMe APST, NVMe coalescing, wifi-off, desktop services, DRM modeset, UEFI order ×2, fragmentation | all pre-existing and deliberate; do not `nmcli radio wifi off` (the mgmt network **is** `wlP9s9`) |
 
 ### Open upstream faults that can kill the engine
@@ -1453,3 +1453,104 @@ next idea, and it is not needed often enough to chase now.
 **gotchas:** …
 **files:** …
 ```
+
+---
+
+## 2026-12-11 — host baseline → the upstream kernel pair; lane PARKED on the 4 KiB fallback (MOK enrollment pending)
+
+**what:** the one-shot host migration (work order `dev-tools/handoffs/HANDOFF-20261211-host-baseline-64k.md`,
+run ledger `dev-tools/handoffs/RUN-20261211-host-baseline-64k.state.md` — the full step-by-step
+receipts live there) moved all four nodes onto the kernel pair upstream qualifies `tp4-ring` on:
+
+| item | before (2026-12-10) | after (2026-12-11) |
+|---|---|---|
+| DGX OS OTA meta | 26.04.1 (×2) / 26.09.2 (×2) | **26.09.2 uniform, held**, full-upgrade applied (415–472 pkgs/node, 0 removals) |
+| BIOS / EC / SoC / PD | 0ACUM018 ×2 / 0ACUM027 ×2, EC `0x03000508`, SoC `0x02009b0b`, PD `0x00000516` | **`5.36_0ACUM028` / `0x03000d07` / `0x02009e0f` / `0x00000519` uniform** (fwupd capsules; udisks2 had to be unmasked for staging) |
+| CX7 NIC firmware | 28.45.4028 | 28.50.1002 on 0f0b/6d24/6d14; **6d90 still 28.45.4028** (WARN-only in preflight; fabric out of scope) |
+| kernel | `6.17.0-1032-nvidia` (4 KiB), pinned + held | **`7.0.0-1019-nvidia-64k` installed + GRUB-pinned** (5 pkgs @ `7.0.0-1019.19~24.04.2`, modules pkg `+2` resync), retained fallback `7.0.0-1019-nvidia` (4 KiB) installed, 23 holds |
+| driver | 580.173.02 | **`580.178.04`** — exact Canonical build `580.178.04-0ubuntu0.24.04.1` (13 arm64 debs from Launchpad prerelease-drivers builds 33482155/33482154: the live pockets superseded it with 580.196.07 and the archive's `+2` modules package strictly bounds `nvidia-kernel-common-580 == 580.178.04`; the CUDA repo's `-1ubuntu1` build fails that bound) |
+| time sync | systemd-timesyncd (arms the kernel's RTC write — the EC latch cause) | **chrony without `rtcsync`** (`configure-time-sync`, all four) |
+| swap / memory policy | `/swap.img` 16G | `/swap-64k.img` 16G (64 KiB header) + `/swap.img` `noauto`; `spark-ds41f-kernel-memory.service` active; THP `never`; `min_free_kbytes` 45166 — verified on the 64 KiB boot before parking |
+| kho | absent | **`kho=off` on every `/proc/cmdline`** via `nvidia-spark-grub-kho` (the KHO root cause fixed; measured below) |
+| boot-log reserved | 6,324,652K ≈ 6.03 GiB (6.17-4k) | **4,129,792K ≈ 3.94 GiB on 7.0-64k+`kho=off`** — the feared 15.33 GiB reservation never appears; the fallback boot reads 6,329,200K ≈ 6.03 GiB, same as 6.17 |
+
+**E/F blocked by Secure Boot (owner decision 2026-12-11):** the fan-control and memory-saver DKMS
+modules need the signing key enrolled at a firmware console; the owner had no keyboard/monitor
+attached, so the run **parked**: keys staged (`mokutil --list-new` on all four, password
+`Ds41f-64k-MOK-20261211` in the ledger), fan control installed to the staging point (nothing
+registered in DKMS), **memory saver not installed**, `host.fan_control` stays `false`, and the
+lane serves the **retained fallback kernel with the repointed `tp4-ring-4k` shape** (GRUB pin →
+`7.0.0-1019-nvidia`; the shape's kernel was repointed from the retired 6.17 at `2628b2e`).
+`cluster start` keeps `--unqualified-shape` (`SHAPE_UNQUALIFIED=1`).
+
+**measured before/after (same shape `tp4-ring-4k`, same image `1209-o5`, same bench; host is the
+only variable — 6.17-4k → 7.0-4k+`kho=off`):** baseline = the 2026-11-22 `bench --full` receipt
+(research.md above; no fan control in either run — measured on NVIDIA's curve). After = `bench`
+`20261211T134306Z` (quality+decode) and `bench --full --prefill-sizes 32768,…,1048576`
+`20261211T135458Z`, ≥30 min warm, engine at rest:
+
+| point | 2026-11-22 (6.17-4k) | 2026-12-11 (7.0-4k) | Δ |
+|---|---|---|---|
+| quality | 5/5 | **5/5** | — |
+| prose-c1 | 76.0 ±3.8 | **81.0 ±2.2** | +6.6 % |
+| prose-c2 | 129.3 ±3.5 | **149.6 ±1.9** | +15.7 % |
+| prose-c4 | 236.6 ±3.4 | 254.4 ±21.3 | +7.5 % |
+| prose-c8 | 372.5 ±4.4 | **445.7 ±1.3** | +19.7 % |
+| prose-c16 | 559.0 ±3.2 | **643.3 ±10.5** | +15.1 % |
+| code-c1 | 97.8 ±0.7 | 92.4 ±31.6 (n=4, one wild sample) | noise |
+| code-c2 / c4 / c8 | — | 186.9 / 320.6 / 510.1 (±≤2.3 %) | no baseline row |
+| code-c16 | 726.9 ±0.6 | 710.2 ±20.4 | −2.3 %, wide CI |
+| prefill 131072 | 7708.5 ±0.4 | **8001.5 ±1.75 %** | **+3.8 %** |
+| prefill 32K / 262K / 524K | — | 7845.8 / 7916.8 / 7789.9 | no baseline row |
+| prefill 1M | — | **median 7522.0** (mean polluted by a prefix-cached sample; TTFT median 135.2 s) | first 1M-row on this lane |
+| min MemAvailable | 22.2 GiB (through a 1M prefill, 1209 cut-over) | **20.85–23.33 GiB, swap growth 0.0 GiB** | same band |
+
+KV capacity on boot: **12,032,860 tokens / 11.48×** — identical to the pre-migration lane
+(the shape did not change; upstream's `tp4-ring` reference is 6,512,700 at the 16,384 budget and
+does not apply until the flip). RDMA on the new kernel: `gate-gid-slot.sh` PASS (one IPv4 RoCE v2
+GID per routed PF, all nodes), `ib_write_bw` at 4096 B: head↔6d14 **93.9/95.3 Gb/s**, head↔6d24
+**100.5/95.0 Gb/s** (both directions). `doctor --live`: "configuration OK; live cluster matches
+with 8 warnings" — no kernel findings, no `nodes differ`, no saver error (recommendations only).
+`site/fabric/preflight.sh` passes with the new host-baseline gate; `CONTRACT_DIGEST`
+`ebb97333…` unchanged. Start: API ready at **+69.4 s** (warm JIT caches are host bind-mounts —
+the kernel change cost no cold compile). 0 NCCL WARN / Xid / ibv_reg_mr lines on all four.
+Proxy on `:4000` restarted with `BACKEND_MODEL=deepseek-v41-flash` (it had been left down after
+the lane stop; 200 + `spark-llm`).
+
+**gotchas:**
+- **The work order's A3 ordering bug:** it holds `dgx-spark-ota-update-meta` only *after*
+  `full-upgrade`, which had already moved it to 26.09.3 on the first node — hold **before** the
+  upgrade (fixed in the ledger; all four uniform at 26.09.2).
+- **A fallback boot needs `linux-modules-nvidia-580-open-7.0.0-1019-nvidia`** — the work order's
+  C3 installs only the fallback image, so the first fallback boot had no NVIDIA driver at all.
+  Installed + held on all four (`8228a95`).
+- **The first 64 KiB boot silently reformats `/swap.img` with a 64 KiB swap header** (writer not
+  identified: no unit/init/cron references mkswap; journal silent; mtime = that boot on all four).
+  On a fallback boot the memory service then fails and **no swap is active**; repair with
+  `sudo mkswap /swap.img && sudo systemctl start spark-ds41f-kernel-memory.service`. Harmless on
+  64 KiB boots. Also: `mkswap` on an *active* swapfile silently fails — deactivate first.
+- fwupd's capsule staging needs `udisks2` (masked by headless hardening): unmask → stage →
+  re-mask before the flashing reboot.
+- `fwupdmgr` applied the head's PD capsule only on a second boot (ESRT took EC+SoC first).
+
+**decisions recorded:** D5 ("4 KiB because the host is pinned to 6.17") is **retired** — the
+reason was the KHO root cause, fixed by `kho=off`; the hosts now run upstream's kernel pair and
+the 4 KiB shape survives only as the MOK-parked rollback. **Open item F1:** delete the
+`tp4-ring-4k` shape + applier branch once 64 KiB has served validated and healthy for a settled
+period. **F2:** re-open `copy_drafts_max_drafts` only if the post-flip `tp4-ring` capacity is
+materially below upstream's 6,512,700 (D7: no site mitigation on the qualified shape).
+
+**to finish the migration (owner: enroll MOK at 4 consoles — Enroll MOK → Continue → Yes →
+`Ds41f-64k-MOK-20261211` → Reboot):** re-run `sudo scripts/install-fan-control` (completes the
+module + service; then `host.fan_control` → `true` in the applier, regenerate), then
+`sudo scripts/install-memory-saver` (packing `Y`, CUDA validation per node), repoint GRUB to the
+64 KiB entry, regenerate with `RECIPE_SHAPE` unset (`tp4-ring`), set `SHAPE="tp4-ring"` +
+`SHAPE_UNQUALIFIED=0`, restart, bench — that bench is what D4/D7 have been waiting for.
+
+**files:** `dev-tools/handoffs/RUN-20261211-host-baseline-64k.state.md` (the run ledger; every
+step's raw output), `dev-tools/vendor/appliers/site-values.py` (env-driven shape), `site/lane.env`,
+`site/fabric/scripts/node/bootstrap/versions.env`, `site/fabric/preflight.sh`,
+`site/fabric/scripts/node/host/{kernel-align-64k,driver-align-178,hold-existing}.sh`,
+`site/FROM-ZERO.md`, `README.md`, `upstream/VENDORED-AT.md`, `AGENTS.md`, `upstream/host/kernel-memory/`
+(closure gap), bench receipts `upstream/results/private/bench/20261211T{134306Z,135458Z}/`;
+dev HEAD `8388b3f` at the time of writing.

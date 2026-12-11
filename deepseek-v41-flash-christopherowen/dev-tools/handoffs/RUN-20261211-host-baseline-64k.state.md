@@ -18,14 +18,18 @@ command output of the step that made it.
 | Target OTA | DGX OS meta `26.09.2` uniform (D1: not `26.09.3` unless 26.09.2 uninstallable — record deviation) |
 | Deviations so far | none |
 
-## Node table (current state — update after every phase)
+## Node table (final, 2026-12-11 — PARKED state)
 
-| node | OTA | kho pkg | kernel | PAGESIZE | driver | swap-64k | saver | fan | MOK staged | MOK enrolled | notes |
+| node | OTA | kho pkg | kernel (booted) | PAGESIZE | driver | swap | saver | fan | MOK staged | MOK enrolled | notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| spark-0f0b (rank0, head) | 26.04.1 | — | 6.17.0-1032-nvidia | 4096 | 580.173.02 | — | — | — | no | Canonical only | BIOS 5.36_0ACUM018 |
-| spark-6d14 (rank1) | 26.04.1 | — | 6.17.0-1032-nvidia | 4096 | 580.173.02 | — | — | — | no | Canonical only | BIOS 5.36_0ACUM018 |
-| spark-6d90 (rank2) | 26.09.2 | 1.0-1 | 6.17.0-1032-nvidia | 4096 | 580.173.02 | — | — | — | no | Canonical only | BIOS 5.36_0ACUM027 |
-| spark-6d24 (rank3) | 26.09.2 | 1.0-1 | 6.17.0-1032-nvidia | 4096 | 580.173.02 | — | — | — | no | Canonical only | BIOS 5.36_0ACUM027 |
+| spark-0f0b (rank0, head) | 26.09.2 held | 1.0-1 | 7.0.0-1019-nvidia (64k pkg GRUB-pinned too) | 4096 | 580.178.04 | /swap.img 16G active | not installed (MOK) | staged only | **yes** | no (open item) | BIOS 0ACUM028 |
+| spark-6d14 (rank1) | 26.09.2 held | 1.0-1 | 7.0.0-1019-nvidia | 4096 | 580.178.04 | /swap.img 16G active | not installed (MOK) | staged only | **yes** | no (open item) | BIOS 0ACUM028 |
+| spark-6d90 (rank2) | 26.09.2 held | 1.0-1 | 7.0.0-1019-nvidia | 4096 | 580.178.04 | /swap.img 16G active | not installed (MOK) | staged only | **yes** | no (open item) | BIOS 0ACUM028; CX7 fw 28.45.4028 (others 28.50.1002) |
+| spark-6d24 (rank3) | 26.09.2 held | 1.0-1 | 7.0.0-1019-nvidia | 4096 | 580.178.04 | /swap.img 16G active | not installed (MOK) | staged only | **yes** | no (open item) | BIOS 0ACUM028 |
+
+Both kernels of the pair are installed + GRUB-pinned on every node (64k entry pinned in
+`zz-spark-kernel-trial.cfg` was repointed to the fallback entry for the parked window — flip it
+back at the MOK enrollment). 23 holds each. `kho=off` on every cmdline (both flavours).
 
 ## Before-state receipts (2026-12-11, all four probed)
 
@@ -240,3 +244,47 @@ Two things a resumer must know:
 Also: running `mkswap` on `/swap.img` while it is still **active** silently fails (observed on the
 three nodes still on the 64 KiB kernel) — deactivate first (`swapoff`) or repair after the
 fallback boot.
+
+### Phase G + H (done 2026-12-11, contingency form)
+
+- **G:** site-values.py env-driven shape (`RECIPE_SHAPE`, default `tp4-ring`; the 4 KiB block
+  only when named, repointed at the fallback kernel) — `2628b2e`; lane.env parked-state comments
+  `defd62a`; versions.env pair pins `b3fad26`; preflight host-baseline gate `633ed0b` (+ read fix
+  `8388b3f`: /proc/cmdline contains spaces — emit kho as a token); aligners retired
+  `8952148`; hold-existing.sh `c5c5b43` + `8228a95`; docs `588e648`. G-exit: `bin/start.sh
+  --dry-run` on the head prints **`site agrees: shape tp4-ring-4k, container spark-ds41f, image
+  spark-ds41f:1209-o5, branch dev @ 8228a95`**; all four nodes pulled to `8228a95`.
+- **H1:** `doctor --live` on the head: "configuration OK; live cluster matches with 8 warnings"
+  — kernel matches the served shape on all four, no `nodes differ`, saver/64k are recommendations
+  only (correct on the fallback).
+- **H2:** preflight passes all four (kernel/page/kho/driver/service+swap OK, 23 holds);
+  `CONTRACT_DIGEST ebb97333…` unchanged.
+- **H3:** `gate-gid-slot.sh` PASS; `ib_write_bw` 4096 B, both directions: head↔6d14 93.9/95.3 Gb/s,
+  head↔6d24 100.5/95.0 Gb/s.
+- **H4:** `./bin/start.sh` — guard clear, `site agrees`, API ready **+69.4 s** (warm JIT bind-mount
+  caches; no cold compile from the kernel change). `--unqualified-shape` present (correct for the
+  parked tp4-ring-4k).
+- **H5:** `GPU KV cache size: 12,032,860 tokens, Maximum concurrency: 11.48x` — the parked shape's
+  expected figure (upstream's 6,512,700 reference belongs to `tp4-ring` and applies only after the
+  flip; F2 watches it).
+- **H6:** 0 NCCL WARN / invalid usage / ibv_reg_mr / Xid lines on all four logs.
+- **H7:** `:8000` 200; proxy `:4000` 200 serving `spark-llm` (the proxy container had been left
+  down after A1 — recreated with `docker compose up -d --build`, `BACKEND_MODEL=deepseek-v41-flash`).
+- **H8:** bench receipts `upstream/results/private/bench/20261211T134306Z` (quality+decode) and
+  `20261211T135458Z` (`--full --prefill-sizes`, 2 h05 m): quality 5/5; decode at/above the 4 KiB
+  history (prose-c1 81.0 vs 76.0, c8 445.7 vs 372.5, c16 643.3 vs 559.0); prefill 131072
+  **8001.5 tok/s (+3.8 % vs 7708.5)**, 1M median 7522.0; min MemAvailable 20.85–23.33 GiB, swap
+  growth 0. Measured on NVIDIA's curve (no fan control — F4 caveat).
+- **H9:** boot-log reserved: 6.17-4k 6.03 GiB → 7.0-64k+`kho=off` **3.94 GiB**; fallback boot
+  6.03 GiB. Idle-at-rest `free -g` on the head: available 21 GiB (weights resident).
+- **H10:** research.md 2026-12-11 entry written (the durable summary; this ledger holds the raw steps).
+- **H11:** `DEPLOY_BRANCH` stays **`dev`** — the validation window is NOT closed (`tp4-ring` has
+  not served; its gates + bench belong to the post-MOK flip). The two-line flip-back to `main`
+  happens before promotion (owner-run, F3).
+- **H12:** all commits pushed to `origin/dev`.
+
+**Run end state:** lane SERVING `tp4-ring-4k` on the fallback kernel on all four; `spark-llm` on
+`:4000` verified by a live chat round-trip. Deviation register: D1 held at 26.09.2 (ordering bug
+fixed); driver sourced from Launchpad (no substitution); udisks2 unmask/mask dance for fwupd;
+host-recovery items NOT applied (out of work-order scope; doctor's recommendations stand);
+fan_control stays false; the proxy recreation; the /swap.img anomaly + repair.

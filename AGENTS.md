@@ -81,7 +81,9 @@ serving value, that is a separate bring-up step — never fold it into the promo
 `deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
 (`site/lane.env`) are `main`. Do not change them: `cluster sync` requires the deployed commit to
 be published on `origin/main`, so pointing the nodes at another branch would change the served
-artefact just to reorganize files.
+artefact just to reorganize files. (The one exception is a declared validation window: the 1209
+cut-over ran the nodes off `dev`, `promote-to-prod.sh` refuses a tree that still says `dev`, and
+the flip-back commit restores `main` before promotion — see the recipe's `research.md`.)
 
 ## What this repository is
 
@@ -168,8 +170,11 @@ The recipe pins `MGMT_IPS=10.69.43.x` / `MGMT_IF=wlP9s9` in its own facts file
   batched / 10.5 GiB KV). It is **not** the qualified upstream `tp4-ring` shape, so
   `cluster start` needs `--unqualified-shape` (baked into `bin/start.sh`) until our own bench
   run is promoted.
-- Its **four site patches are load-bearing** (`upstream/VENDORED-AT.md`); a re-vendor that
-  drops part of the patch closure is a hard `build prepare` failure.
+- Its **five site patches are load-bearing** (`upstream/VENDORED-AT.md`; O1–O4 plus **O5**,
+  upstream PR #1389 carried in `packages/spark_ds41` so a `SinkOutcome.CORRUPTED` request fails
+  retryably instead of killing rank 0). A re-vendor that drops part of the patch closure is a hard
+  `build prepare` failure, and O5 moves the `spark_ds41.tree` label — rebuild and re-derive it, or
+  roll back with the release image `spark-ds41f:1209`.
 - **Never rename the node map** to `*.local.json` — `doctor` reports "tracked secret-like
   path" and `cluster sync` refuses.
 - **Never `--apply` a start without this recipe's `bin/start.sh`** — it carries the pin,

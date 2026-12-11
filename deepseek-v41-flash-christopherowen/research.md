@@ -1425,6 +1425,23 @@ took 5,614 s over the wireless mgmt link against 171 s / 135 s for ranks 1 and 3
 `upstream/packages/spark_ds41/{spark_ds41/scheduler/mixin.py,tests/v1/worker/test_blast_radius.py}`,
 `upstream/upstreams.lock.json`, `upstream/config/cluster.json`, `site/lane.env`, this entry.
 
+**review of that run (captain, 2026-12-11):** verified independently rather than taken on
+trust — our two patched files hash to the PR's own blobs (`d0aaeebc…`, `7f6bdd2ef…`), so they are
+the PR as filed; `tree_digest(packages/spark_ds41)` on the head equals both the lock's
+`expected_tree` and the config's label (`326e9d8c…`, MATCH); and the A/B was re-run from scratch:
+`spark-ds41f:1209` → probe `False` / pytest **FAILED**, `spark-ds41f:1209-o5` → probe `True` /
+pytest **1 passed**. The lane is on `-o5` with the KV line unchanged, 0 errors and 0 Xid. Two doc
+gaps in that run were fixed here: `site/lane.env` still listed the **old** `spark_ds41.tree`
+(`f35e4da7…`) while the image and config carried `326e9d8c…`, and the recipe README still said
+"four site patches" / `spark-ds41f:1209` — it now documents O5, the five-change site layer, the
+`-o5` image as the running one with `:1209` as rollback, and the client-visible semantics (a
+request returning `numerical_corruption` + retryable is the fix working). `AGENTS.md` now says five
+site patches and names the validation-window exception to the `main` branch rule. Also recorded
+from the run: **`transfer_host` paid off 33×** — the CX7 legs copied the image in **171 s / 135 s**
+against the previous 767 / 691 s, while rank 2 (no direct CX7 path) stayed at 5,614 s (was 5,975).
+Rank 2 is now the whole distribution cost; a relay through rank 1 or a second path would be the
+next idea, and it is not needed often enough to chase now.
+
 ---
 
 ## Template for the next entry

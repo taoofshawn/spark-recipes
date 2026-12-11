@@ -288,3 +288,14 @@ fallback boot.
 fixed); driver sourced from Launchpad (no substitution); udisks2 unmask/mask dance for fwupd;
 host-recovery items NOT applied (out of work-order scope; doctor's recommendations stand);
 fan_control stays false; the proxy recreation; the /swap.img anomaly + repair.
+
+### Post-run correction: MOK staging was silently discarded (2026-12-11, run end)
+
+`mokutil --list-new` read **0 on all four** at run end — the unattended parking reboots ran each
+node past the MokManager prompt, and the timed-out pending request was **discarded** (it does not
+survive a declined screen on this firmware; it survived nothing because no console was attached).
+The key pair itself is intact on every node (`/root/.local/share/dgx-spark-fan-control/keys/`),
+so the keys were **re-staged** (`mokutil --import` + the run password); `--list-new` = 1 on all
+four again. **The owner's enrollment window is therefore: the NEXT boot of each node, one console
+session, before any further unattended reboot.** Keystrokes unchanged: Enroll MOK → Continue →
+Yes → `Ds41f-64k-MOK-20261211` → Reboot.

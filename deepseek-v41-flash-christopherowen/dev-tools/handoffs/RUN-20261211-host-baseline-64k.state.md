@@ -332,3 +332,8 @@ so the keys were **re-staged** (`mokutil --import` + the run password); `--list-
 four again. **The owner's enrollment window is therefore: the NEXT boot of each node, one console
 session, before any further unattended reboot.** Keystrokes unchanged: Enroll MOK → Continue →
 Yes → `Ds41f-64k-MOK-20261211` → Reboot.
+
+**Re-stage count:** 6d24 needed a third staging after the incident's two reboots (2026-12-11 late)
+— every unattended boot discards the pending request. Before each KVM session, re-run the §1
+`--list-new` check from the runbook; if a node reads 0, re-stage with the one-liner there (the key
+pair never expires).

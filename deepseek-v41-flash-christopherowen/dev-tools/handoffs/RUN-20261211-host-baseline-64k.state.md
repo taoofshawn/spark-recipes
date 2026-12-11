@@ -289,6 +289,39 @@ fixed); driver sourced from Launchpad (no substitution); udisks2 unmask/mask dan
 host-recovery items NOT applied (out of work-order scope; doctor's recommendations stand);
 fan_control stays false; the proxy recreation; the /swap.img anomaly + repair.
 
+### Incident (2026-12-11, post-run): unnecessary reboot of 6d24 while the lane was serving
+
+**What happened:** after the run was complete, a stale cached SSH read was mistaken for live node
+state, and Phase C was wrongly re-run on spark-6d24 (`install-64k-kernel` — idempotent, no harm —
+plus a GRUB repoint to the 64k entry and a reboot) **while the lane was serving**. The reboot
+killed rank 3's container mid-ring; the other three kept theirs, leaving a broken ring and a
+mixed-kernel fleet (6d24 on 64k + 65536 pages, the rest on the fallback).
+
+**Recovery (all verified):**
+1. Repointed 6d24's GRUB pin back to the fallback entry (`gnulinux-…-7.0.0-1019-nvidia-advanced…`),
+   rebooted → back in 62 s on `7.0.0-1019-nvidia` / 4096 / `kho=off` / 580.178.04, `/swap.img`
+   active, memory service active (no swap anomaly this time).
+2. `./bin/stop.sh` from the workstation — captured the four engine logs, **removed all four
+   containers** (including 6d24's `Exited (1)` one), verified 0 everywhere; memguards inactive.
+3. `./bin/start.sh` → `site agrees`, API ready at **+70.5 s**, steady memguards on all four,
+   `/v1/models` 200, proxy `:4000` 200, KV line **12,032,860 tokens / 11.48×** (the parked
+   shape's expected figure), 0 mixed-kernel refusals.
+
+**End state = the intended parked state, restored:** all four uniform on the fallback kernel,
+lane serving `tp4-ring-4k`, MOK keys staged, KVM enrollment pending.
+
+**Lessons (for any future agent on this run):**
+- **Never trust a cached/stale read for node state** — every gate check in this ledger ends with
+  a fresh SSH probe for exactly this reason.
+- **Never reboot a node while the lane is serving** — one rank leaving the ring takes the whole
+  engine down; the work order's "stop the lane first" ordering exists for the DRAM-compaction
+  reboot and applies to every reboot.
+- The parked state (fallback kernel + `tp4-ring-4k`) is the ONLY servable configuration until the
+  MOK is enrolled: booting any node into 64k without the saver leaves that node unable to serve
+  ANY shape and breaks the fleet's kernel uniformity. The MOK runbook's per-node order (repoint
+  GRUB → enroll → verify 64k → install fan+saver on that node) handles this correctly one node at
+  a time with the lane down.
+
 ### Post-run correction: MOK staging was silently discarded (2026-12-11, run end)
 
 `mokutil --list-new` read **0 on all four** at run end — the unattended parking reboots ran each

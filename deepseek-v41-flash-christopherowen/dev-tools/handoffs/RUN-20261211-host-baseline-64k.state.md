@@ -394,3 +394,12 @@ in `--list-enrolled`; `mokutil --test-key` → already enrolled.
 **6d24 end state: 64k kernel / 65536 / kho=off / 580.178.04 / MOK enrolled / saver 0.4.1 packing Y /
 CUDA OK / fan refused (recorded).** Remaining: 6d90 → 6d14 → 0f0b (same flow; GRUB pins pre-repointed,
 staging live — re-check `--list-new` per node before rebooting).
+
+### KVM enrollment #2 — spark-6d90 COMPLETE (2026-12-11, night)
+
+Same flow, clean run: `--timeout 120` set first (the 6d24 lesson), staged, owner enrolled at the
+screen first try. Fan control **EC-refused again** (same `status=0x5` → -EIO gate; no leftovers).
+Memory saver: first pass left the module on disk but stock UVM loaded (the script's silent-abort
+path); completed with `modprobe -r nvidia_uvm && modprobe nvidia_uvm` (nv-monitor already
+stopped). Verified: packing **Y**, CUDA True, dkms installed, srcversion matches the pin.
+**6d90 end state: identical to 6d24.** Remaining: 6d14 → 0f0b.

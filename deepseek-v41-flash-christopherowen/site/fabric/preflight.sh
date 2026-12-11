@@ -222,7 +222,7 @@ for alias in "${ALIASES[@]}"; do
     log "$alias: host pin check skipped (PREFLIGHT_SKIP_HOST_PINS=1)"
   elif [ "${HAVE_PINS:-0}" = 1 ] && [ -n "${KERNEL:-}" ]; then
     read -r kr ps cmd drv < <(ssh "${SSH_OPTS[@]}" "$host" \
-      "uname -r; getconf PAGESIZE; cat /proc/cmdline; nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1" \
+      "uname -r; getconf PAGESIZE; grep -q kho=off /proc/cmdline && echo kho=off || echo KHO-MISSING; nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1" \
       2>/dev/null | paste -sd' ' -)
     if [ "$kr" = "$KERNEL" ]; then
       log "$alias: kernel $kr OK (64 KiB flavour)"

@@ -365,3 +365,32 @@ Linux-side console (kernel output is `quiet`, so GRUB text + login is all it eve
 ttys can never show pre-boot output, and enabling the firmware's console redirection would itself
 require a visible firmware screen. **The KVM devices (HDMI + HID) are the only path** — runbook
 unchanged, re-staged after every consumed attempt (staged=1 on 6d24, kernel 7.0.0-1019-nvidia-64k).
+
+### KVM enrollment #1 — spark-6d24 COMPLETE (2026-12-11, night)
+
+Owner enrolled the MOK from the AURGA Connect KVM (HDMI + USB) after two fixes: `mokutil --timeout
+120` (NVRAM-persisted; the 10 s default was uncatchable through the KVM) and pre-connecting the
+viewer before the reboot. Verified: fingerprint `e6:08:36:f1…`, `CN=DGX Spark local module signing`
+in `--list-enrolled`; `mokutil --test-key` → already enrolled.
+
+- **Fan control: REFUSED by the unit.** Module built, signed, loaded (MOK path proven working), but
+  the driver's EC gate rejected the probe (`packet submit operation=0x1 status=0x5` → -EIO →
+  "refusing fan-floor cooling device"). Script cleaned up after itself (no service, no
+  modules-load conf, module unloaded). `host.fan_control` stays `false` — work-order E2/E3
+  contingency; serving unaffected; bench numbers stay on NVIDIA's curve (F4 caveat).
+- **Memory saver: INSTALLED and LOADED.** Two gotchas a resumer must know:
+  1. `nv-monitor.service` (DGX dashboard monitor, enabled) holds `/dev/nvidia-uvm` and **restarts
+     when killed** — stop the unit properly (`systemctl stop nv-monitor.service`) before the
+     install's module-swap step, or the load fails with "Stop GPU clients first".
+  2. If the installer aborts mid-way ("Stop GPU clients first"), rerunning it **silently exits** at
+     `test ! -e /usr/src/dgx-spark-memory-saver-0.4.1` (set -e, no message). Recovery = complete the
+     script's remaining steps manually: `dkms install -m dgx-spark-memory-saver -v 0.4.1 -k
+     7.0.0-1019-nvidia-64k --force` → `depmod -a <k>` → `update-initramfs -u -k <k>` →
+     `modprobe -r nvidia_uvm && modprobe nvidia_uvm` (with nv-monitor stopped).
+- Verified: dkms `0.4.1, 7.0.0-1019-nvidia-64k: installed`; packing **Y**; srcversion
+  `37A4D127AE60F1F3AE60A02`; `update-initramfs` regenerated for the 64k kernel; CUDA
+  `torch.cuda.is_available()` True.
+
+**6d24 end state: 64k kernel / 65536 / kho=off / 580.178.04 / MOK enrolled / saver 0.4.1 packing Y /
+CUDA OK / fan refused (recorded).** Remaining: 6d90 → 6d14 → 0f0b (same flow; GRUB pins pre-repointed,
+staging live — re-check `--list-new` per node before rebooting).

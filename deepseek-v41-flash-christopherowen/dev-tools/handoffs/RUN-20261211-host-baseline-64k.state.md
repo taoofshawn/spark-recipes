@@ -403,3 +403,10 @@ Memory saver: first pass left the module on disk but stock UVM loaded (the scrip
 path); completed with `modprobe -r nvidia_uvm && modprobe nvidia_uvm` (nv-monitor already
 stopped). Verified: packing **Y**, CUDA True, dkms installed, srcversion matches the pin.
 **6d90 end state: identical to 6d24.** Remaining: 6d14 → 0f0b.
+
+### KVM enrollment #3 — spark-6d14 COMPLETE (2026-12-11, night)
+
+Cleanest run yet: enrolled at the screen first try; fan EC-refused as on the others (module loads,
+unit refused, clean cleanup); saver installed AND swapped in the same pass (nv-monitor stopped
+first), packing **Y** immediately, no manual completion needed. CUDA True. srcversion matches pin.
+**6d14 end state: identical to 6d24/6d90.** Remaining: 0f0b (head) — last one.

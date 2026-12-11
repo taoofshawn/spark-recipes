@@ -1409,7 +1409,21 @@ derived value was wrong.
 replaced by the tag pin per upstream's change discipline (do not carry both). Until then it is a
 load-bearing site patch and must be re-applied on every re-vendor.
 
-**measured:** see `dev-tools/handoffs/REPORT-ds41f-1209-o5-20261210.md` (run state recorded there).
+**measured:** `dev-tools/handoffs/REPORT-ds41f-1209-o5-20261210.md`. The CPU-only A/B read **fail then
+pass**: `1 failed, 5 deselected in 4.93s` on `spark-ds41f:1209` (the stored value is the bare str, so the
+PR's `isinstance(req_err, RequestError)` fails) and `1 passed, 5 deselected in 4.92s` on
+`spark-ds41f:1209-o5`; the source probe reads False then True. The tree the build produced is
+`326e9d8cba909f2475201d11ed59583ac1a78d11b42384bc8815e32bfde55a64`, `build prepare` left the lock
+untouched, doctor OK, and the restart kept the KV line at **12,032,860 / 11.48×** with health 200, 0
+Traceback/EngineDeadError/msgspec and 0 Xid on all four. Two things worth keeping: `build image --apply`
+refuses a host with a serving container (`require_idle_build_host`), so the lane had to be down before it
+— the handoff's Phase 3 order assumed otherwise — and rank 2 has no `transfer_host`, so its image copy
+took 5,614 s over the wireless mgmt link against 171 s / 135 s for ranks 1 and 3 on CX7. Lane serving
+`spark-ds41f:1209-o5` on `dev` @ `bafbab6`, hold removed, nothing promoted.
+
+**files:** `dev-tools/handoffs/REPORT-ds41f-1209-o5-20261210.md`,
+`upstream/packages/spark_ds41/{spark_ds41/scheduler/mixin.py,tests/v1/worker/test_blast_radius.py}`,
+`upstream/upstreams.lock.json`, `upstream/config/cluster.json`, `site/lane.env`, this entry.
 
 ---
 

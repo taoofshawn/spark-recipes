@@ -122,3 +122,72 @@ drift as WARN only; fabric is out of scope, recorded here. A6 load probe after b
 
 **Phase A complete.** All four uniform at DGX OS 26.09.2 + current firmware; no 1025 kernel
 installed anywhere; no latch.
+
+### B — configure-time-sync (done 2026-12-11, all four)
+
+`sudo scripts/configure-time-sync` from the node checkouts. All four: chrony `active`,
+`Leap status: Not synchronised` (STA_UNSYNC set — the kernel never writes the hardware clock),
+`rtcsync` absent from chrony.conf, script prints "chrony keeps the time; the kernel no longer
+writes the hardware clock". systemd-timesyncd removed (chrony replaces it).
+
+### C — 64 KiB kernel, driver, GRUB pin (done 2026-12-11, all four; 6d24→6d90→6d14→0f0b)
+
+**Driver 178.04 sourcing deviation (record once, applies to all four):** the pinned driver
+`580.178.04-0ubuntu0.24.04.1` is **absent from the live pockets** (noble-updates moved to
+580.196.07; only `nvidia-firmware-580-580.178.04` remains name-versioned there). The archive's
+`linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k` is the `+2` resync and **strictly bounds**
+`nvidia-kernel-common-580 >= 580.178.04, <= 580.178.04-1` — the CUDA repo's `580.178.04-1ubuntu1`
+fails that bound; only Canonical's `580.178.04-0ubuntu0.24.04.1` satisfies it. **No substitution:
+sourced Canonical's exact build from Launchpad** (source `nvidia-graphics-drivers-580`,
+`580.178.04-0ubuntu0.24.04.1`, prerelease-drivers builds 33482155/33482154, arm64 + all; 13 debs
+kept in local scratch `.research/nvidia-17804/`, staged per node to `/root/nvidia-17804/`, one
+apt transaction + `nvidia-firmware-580-580.178.04` from noble-updates). Work-order C5's literal
+command (`apt-get install nvidia-driver-580-open=580.178.04-…`) is unsatisfiable by version
+string; the component set was installed instead (the meta is not installed — matches the
+pre-migration state).
+
+Per node: unhold the 173.02 freeze → install 178.04 set → `sudo scripts/install-64k-kernel`
+(5 pkgs @ `7.0.0-1019.19~24.04.2`; modules pkg `+2` — the documented archive resync, accepted by
+doctor) → GRUB pin `/etc/default/grub.d/zz-spark-kernel-trial.cfg` → fallback
+`linux-image-7.0.0-1019-nvidia` installed → full hold reset (old freeze retired, hwe metas
+unheld/removed) → **22 holds**: ota meta, 64k set + fallback, the 178.04 driver component set →
+reboot. Old firmware packages (580.173.02/580.142) purged. Removals observed only in the allowed
+classes (6.17-line modules, 173.02 meta, old firmware).
+
+**C7 checkpoint (all four identical):** `7.0.0-1019-nvidia-64k` / `65536` / `kho=off` /
+driver `580.178.04` / 22 holds. Boot log reserved: **4,129,792K ≈ 3.94 GiB** (6d24; was
+6.03 GiB on 6.17-4k) — `kho=off` has restored the RAM; the 15.33 GiB hazard is not present.
+
+### D — swap + memory policy (done 2026-12-11, all four) — after a vendor-closure fix
+
+**Closure gap found and fixed first:** `scripts/configure-swap` reads
+`host/kernel-memory/{spark-ds41f-kernel-memory,spark-ds41f-kernel-memory.service}`, which the
+vendored closure did NOT carry (`extract.py` TREES had only `host/recovery/`; its "rest of host/
+is site kitchen" assumption is wrong — configure-swap is a serve-time script). Fixed in
+**dev `e3ffd15`**: the three `host/kernel-memory/` files vendored from the pin (git blob SHAs
+verified identical: 00772711002c / 6eaa6526a52f / 29b8288b3266; no CR bytes) and `host/kernel-memory`
+added to `extract.py`'s TREES. Pushed; all four nodes `git pull --ff-only` → `e3ffd15`.
+
+Then on all four: `sudo scripts/configure-swap` (16 GiB `/swap-64k.img`, 64 KiB signature OK;
+`/swap.img` → `noauto`; backup `/var/lib/spark-ds41f/kernel-64k-boot/fstab.before`) +
+`systemctl start spark-ds41f-kernel-memory.service`.
+
+**D2 verification (all four identical):** `/swap-64k.img` active (16G file; `/swap.img` also still
+active until the next boot — fstab noauto takes effect then), service `active`, THP `[never]`,
+`vm.min_free_kbytes=45166` (exact pin).
+
+### E1 — fan control install to the MOK-staging point (done 2026-12-11, all four)
+
+Per node: `apt-get install git build-essential dkms mokutil openssl python3` (dkms/build-essential
+were absent) → `sudo scripts/install-fan-control` → **exit 2 by design** (Secure Boot, key not
+enrolled; key pair created at `/root/.local/share/dgx-spark-fan-control/keys/{MOK.der,MOK.priv}`,
+clone at `/root/projects/dgx-spark-fan-control` @ v0.1.5) → DKMS signing pair added to
+`/etc/dkms/framework.conf` (upstream guide §3a operator step; the script refuses to write the
+system-wide signing config itself — **deviation note:** the agent performed this documented
+operator step, guarded append, identical on all four) → key staged with
+`mokutil --import` + run-local password → **`mokutil --list-new` shows the key on all four**
+(SHA1 `e6:08:36:f1:dd:55:11:d3:4b:b9:60:ed:d2:93:d9:f3:af:f1:4c:62`).
+
+**Next: the one human step (§5.1)** — MokManager enrollment at each node's console during the
+reboot. Keystrokes: **Enroll MOK → Continue → Yes → password `Ds41f-64k-MOK-20261211` → Reboot**.
+Agent reboots the nodes one at a time (workers first) and verifies `--list-enrolled` per node.

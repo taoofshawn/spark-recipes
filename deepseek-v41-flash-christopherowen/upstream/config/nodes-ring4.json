@@ -24,6 +24,7 @@
       "name": "spark-6d14",
       "rank": 1,
       "management_ip": "10.69.43.171",
+      "transfer_host": "10.10.1.2",
       "head": false,
       "roce_peer_hcas": {
         "0": [
@@ -60,6 +61,7 @@
       "name": "spark-6d24",
       "rank": 3,
       "management_ip": "10.69.43.173",
+      "transfer_host": "10.10.4.4",
       "head": false,
       "roce_peer_hcas": {
         "0": [

@@ -1231,6 +1231,36 @@ whole token. Both are fixed in the handoff and in this entry so the next runner 
 
 ---
 
+## 2026-12-10 (late) — upstream recheck: 18 commits past the pin, docs and experiments only
+
+**what:** checked tags, releases, `main`, the issue tracker and the new experiment records after the
+B3 window. **No new release or tag; `main` is now 18 commits past the pin (tip `bbabdbbe`), all of it
+documentation and experiments — no build or serve input changed, so nothing to re-pin and no
+shipping-tree fix to adopt.** Eleven of the commits are one investigation,
+`experiments/2026-12-10-ripal-{copy-drafts,cold-jit,c4-verification}`.
+
+**what the upstream records say, and what it means here:**
+
+| upstream finding | consequence for this lane |
+|---|---|
+| An external site (gist, referenced by #1390) reported 1209 RealMark RIPAL decode ~30–50 % below 1126 at 77–105K context. Upstream reproduced the workload: **93.5–96.1 / 140.6–150.1 / 202.2–217.1 tok/s (C=1/2/4)**, cap 31 and cap 16 alike, and a full cold recompile read the same. | The release does not regress here; the report belongs to that site's build or host. Our own decode (~93 c1) is on the release's line. |
+| **Cold JIT does not change decode** (cold-1/cold-2 vs the warm repeats are within noise). | Our c8 spread (44 at 34 min / 57 at 1.6 h / 65 at 9 h, method-corrected) is **not** a compile-state effect — it is short-burst or clock/thermal variance on our probe. Reinforces the retraction: quote no decode delta from those samples. |
+| **The copy-draft cap neither changes decode nor causes corruption** (10 flags / 5 runs at 31, 6 / ~3.3 at 16; the temperature-0 flag was the model mixing task rules). | Our `copy_drafts_max_drafts: 30` is quality-neutral; it stands on the **KV capacity alone**, exactly as the README now says. |
+| Upstream's lab **reproduced #1388** (the sink-quarantine crash took the engine down), and the issue now has confirmations on the released tag from several sites; fixes exist as PRs **#1389/#1392, unmerged**; **#1394** is a second crash in the same path with `prompt_logprobs` on. | The blast-radius risk in our README is real and current. Keep `prompt_logprobs`/`echo`+`logprobs` off; recovery from that crash is a restart. A future tag carrying the fix is the next re-pin candidate. |
+| **#1395**: TileLang's process-based kernel preparation fails on native MoE kernels (`bits == 8 (32 vs. 8)`) and is caught into the threaded path — filed with a weight-free reproducer on 1209. | This is the cold-boot warning our gates once mistook for an error. It is upstream's bug, already handled by the fallback; record it, do not chase it. |
+| **#1393**: dropping `expandable_segments` on 1209's 4 KiB shape engages the contiguous pool, costing a site ~2.2 GiB/rank of allocator slack with no speed difference. Our engine log shows the same mechanism: `Allocated exact 74.5 GiB single contiguous CUDA pool`, `torch_allocator_slack=1.24 GiB`, `free_memory=22.26 GiB`. | About half the cost here, and we have margin (the 1.01M prefill dipped to 22.2 GiB). **Candidate A/B only** — restoring `expandable_segments` for ~1 GiB — if long-context headroom ever tightens. Not adopted. |
+| `main`'s docs corrected the checkpoint to `DeepSeek-V4.1-Flash-1017 @ 1bae0e10`, fixed the shape table to match `cluster.json`, updated NCCL to `v2.32.3-1`, and **now record the external four-node 4 KiB receipt this lane's shape comes from** (10.5 GiB / 16 sequences on the stock 4 KiB kernel). | Our shape is now upstream-documented as the external receipt, not just a site invention. The vendored copy is the tag's (pre-correction); cite `main`'s `memory-profiles.md` when that matters. |
+
+**decisions:** no re-pin, no vendored-tree change; keep `copy_drafts_max_drafts: 30` (KV basis);
+keep `prompt_logprobs` off the endpoint; #1393 as a deferred A/B; and watch the next tag — it is the
+natural carrier for the #1388 quarantine fix, which is the one open upstream defect that can take
+this lane down.
+
+**files:** `README.md` (drift row, the #1388 row, new #1395/#1393 rows), `upstream/VENDORED-AT.md`
+§Upstream drift, this entry.
+
+---
+
 ## Open items — the live list (updated 2026-12-09)
 
 This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.

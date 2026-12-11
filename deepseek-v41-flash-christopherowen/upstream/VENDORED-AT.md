@@ -150,26 +150,38 @@ re-vendoring, check both: the CR scan in step 1 above, and the `100755` count in
 
 ## Upstream drift
 
-Rechecked **2026-12-09 evening**: `main` is **7 commits past the pin** (tip `5a108e99`), all
-documentation/site/TODO work plus `scripts/render_docs.py` — no `config/`,
-`upstreams.lock.json`, `releases/`, `docker/`, `requirements/` or `packages/` change. Nothing to
-re-pin. Two of those doc commits matter to a reader of *this* tree:
+Rechecked **2026-12-10 21:30 ET**: `main` is **18 commits past the pin** (tip `bbabdbbe`), all of it
+documentation and experiment records — **no `config/`, `upstreams.lock.json`, `releases/`,
+`docker/`, `requirements/` or `packages/` change**, so nothing to re-pin and no shipping-tree fix to
+adopt. Eleven of those commits are one investigation:
+`experiments/2026-12-10-ripal-{copy-drafts,cold-jit,c4-verification}`.
 
-- **`docs/setup.md` §"9. Upgrading an existing site" was added after the tag**, so the vendored
-  copy does not have it. The procedure it documents (stop with the frozen profile, delete any
-  `roce_gid_index` from node maps, build/check/image/sync/start, and no cache clear needed) is
-  reproduced in the recipe's handoff and in `research.md`.
-- The tag's `docs/setup.md` shape table is wrong in two rows that `main` fixes: `tp1` and
-  `tp2-direct` hold **3.0 GiB** KV (not 8 GiB), and `tp3-triangle` runs **16** sequences (not 8).
-  Neither row is this lane's shape; the `tp4-ring` row (32 seqs / 16.5 GiB) is correct.
+What those records establish, and why it matters to this lane:
 
-**Filed against this release on the day it shipped** (all still open; none changes the build or
-the serve args, four change what the cut-over must watch):
+- **No 1209 decode regression.** An external site reported 1209 RealMark RIPAL decode ~30–50 % below
+  1126 at 77–105K context (gist, referenced by #1390); upstream reproduced the workload and measured
+  **93.5–96.1 / 140.6–150.1 / 202.2–217.1 tok/s (C=1/2/4) at both copy-draft caps**, and a full cold
+  recompile read the same. The report's numbers belong to that site's build or host.
+- **The copy-draft cap neither changes decode nor causes corruption**: cap 31 and cap 16 read the
+  same rates and flag at similar low rates. Our `copy_drafts_max_drafts: 30` therefore rests on the
+  KV capacity alone — which is how this recipe documents it.
+- The same lab **reproduced the sink-quarantine crash** (#1388) on the released image; see the issue
+  table below.
+- `docs/memory-profiles.md` was corrected on `main`: the shape table now matches `cluster.json`
+  (`tp4-ring` 32 seqs / 16.5 GiB, `tp1`/`tp2-*` 3.0 GiB, `tp3-triangle` 16 seqs), the checkpoint is
+  named `DeepSeek-V4.1-Flash-1017 @ 1bae0e10`, and **the external four-node 4 KiB receipt this
+  recipe's shape comes from is now written down upstream** as the "earlier 10.5 GiB / 16-sequence
+  sizing on the stock 4 KiB kernel". `docs/switchless-topology.md` carries the same corrections and
+  NCCL `v2.32.3-1`; `docs/setup.md` §"9. Upgrading an existing site" still exists only on `main`.
+
+**Filed against this release on 2026-12-09/10** (all open; none changes the build or the serve args):
 
 | issue | one line |
 |---|---|
-| [#1391](https://github.com/christopherowen/spark-ds41f/issues/1391) | `copy_drafts_max_drafts: 31` pads every KV block 227,840 → 262,144 B: 13.8 % less KV in the same pool. Hits us by inheritance: 10.5 GiB → ≈11.0M tokens, not ≈12.7M. |
-| [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388), [#1389](https://github.com/christopherowen/spark-ds41f/issues/1389) | The `SinkOutcome.CORRUPTED` quarantine path raises `msgspec.ValidationError` in the APIServer instead of isolating the request → rank 0 dies. |
+| [#1391](https://github.com/christopherowen/spark-ds41f/issues/1391) | `copy_drafts_max_drafts: 31` pads every KV block 227,840 → 262,144 B: 13.8 % less KV in the same pool. Hits us by inheritance; our shape overrides to `30` and measures 12,032,860 tokens. |
+| [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388), [#1389](https://github.com/christopherowen/spark-ds41f/issues/1389), [#1392](https://github.com/christopherowen/spark-ds41f/issues/1392), [#1394](https://github.com/christopherowen/spark-ds41f/issues/1394) | The `SinkOutcome.CORRUPTED` quarantine path kills the APIServer instead of isolating the request; confirmed on the released tag by several sites and by upstream's own RIPAL lab. Fixes proposed as PRs #1389/#1392 (**unmerged**); #1394 is a second crash in the same path when `prompt_logprobs` is on. |
+| [#1395](https://github.com/christopherowen/spark-ds41f/issues/1395) | The TileLang **process-based** prepare path fails on native MoE kernels (`bits == 8 (32 vs. 8)`) and is caught into the threaded path — exactly the cold-boot warning this lane recorded as a designed fallback. Upstream bug, not ours. |
+| [#1393](https://github.com/christopherowen/spark-ds41f/issues/1393) | Dropping `expandable_segments` on 1209's 4 KiB shape engages the contiguous pool; another site measures ~2.2 GiB/rank of allocator slack, no speed difference. Our engine reads `torch_allocator_slack=1.24 GiB` with 22.3 GiB free — a candidate A/B, not adopted. |
 | [#1384](https://github.com/christopherowen/spark-ds41f/issues/1384) | `thinking_token_budget` silently ignored; `repetition_detection` server default dropped; `/v1/messages` `stop_reason` null on repetition stop. |
 | [#1387](https://github.com/christopherowen/spark-ds41f/issues/1387) | Strict `json_schema` decodes at ~half speed on a ring: grammar bitmask rows cross the control LAN (Wi-Fi here). |
 | [#1386](https://github.com/christopherowen/spark-ds41f/issues/1386) | At 60 sequences the greedy head's 256-row compact array overruns (Xid 13/43 in warmup). Out of scope at 16 sequences (96 rows). |
@@ -179,13 +191,14 @@ Two upstream facts outlive this pin:
 
 - **#1356 is open** (1120: a short `prompt_logprobs` request beside live decodes kills the engine,
   `prompt_ids` packed-ABI shape mismatch). Nothing in the 1209 notes claims it fixed. Keep
-  `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint.
+  `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint — and with `prompt_logprobs` on, the
+  quarantine path has a second crash (#1394).
 - **#1036 is open** (XID 43 "unspecified launch failure" on all ranks, latency in the sparse
-  attention indexer's BF16 projection; last updated 2026-12-09). Plan for it: `bin/stop.sh`
-  captures the four logs before removing containers, because the engine log exists nowhere else.
+  attention indexer's BF16 projection). Plan for it: `bin/stop.sh` captures the four logs before
+  removing containers, because the engine log exists nowhere else.
 
-Beyond the pin (all unmerged work, do not adopt): #1369 (a TP3 1M 4 KiB shape runs out of KV
-before memory), #1374/#1378 (tp4-ring expert-read and L2-prefetch budgets), #1357/#1372
-(`spark_ds41` recurrent-depth loop adapter), #1351/#1353/#1354 (further candidate measurements).
-`docs/inspiration.md` on our side stays a watchlist; per upstream's AGENTS.md, their numbers are
-not ours to publish before they ship.
+Beyond the pin (unmerged work and watch items): #1374/#1378 (tp4-ring expert-read and L2-prefetch
+budgets), #1357/#1372 (`spark_ds41` recurrent-depth loop adapter), #1369 (a TP3 1M 4 KiB shape runs
+out of KV before memory), #1396 (a DeadRows/OnlineAcceptanceEstimator starvation deadlock, open PR).
+`docs/inspiration.md` on our side stays a watchlist; per upstream's AGENTS.md, their numbers are not
+ours to publish before they ship.

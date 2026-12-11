@@ -217,18 +217,52 @@ for alias in "${ALIASES[@]}"; do
     fi
   done
 
-  # --- 6. kernel/driver pins + holds --------------------------------------------
+  # --- 6. host baseline: kernel, page size, kho, driver, saver, swap -----------------
   if [ "${PREFLIGHT_SKIP_HOST_PINS:-0}" = 1 ]; then
     log "$alias: host pin check skipped (PREFLIGHT_SKIP_HOST_PINS=1)"
   elif [ "${HAVE_PINS:-0}" = 1 ] && [ -n "${KERNEL:-}" ]; then
-    kr=$(ssh "${SSH_OPTS[@]}" "$host" "uname -r" 2>/dev/null)
-    dv=$(ssh "${SSH_OPTS[@]}" "$host" "nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1" 2>/dev/null)
-    [ "$kr" = "$KERNEL" ] && log "$alias: kernel $kr OK" \
-      || fail "$alias: kernel '${kr:-unknown}' != pinned $KERNEL (7.x breaks ring NCCL — do not upgrade)"
-    if [ -z "${DRIVER:-}" ] || [ "$dv" = "$DRIVER" ]; then
-      log "$alias: driver ${dv:-unknown} OK"
+    read -r kr ps cmd drv < <(ssh "${SSH_OPTS[@]}" "$host" \
+      "uname -r; getconf PAGESIZE; cat /proc/cmdline; nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1" \
+      2>/dev/null | paste -sd' ' -)
+    if [ "$kr" = "$KERNEL" ]; then
+      log "$alias: kernel $kr OK (64 KiB flavour)"
+      flavor=64k
+    elif [ -n "${KERNEL_FALLBACK:-}" ] && [ "$kr" = "$KERNEL_FALLBACK" ]; then
+      log "$alias: kernel $kr OK (retained 4 KiB fallback)"
+      flavor=4k
     else
-      fail "$alias: driver '$dv' != pinned $DRIVER"
+      fail "$alias: kernel '${kr:-unknown}' is neither pinned $KERNEL nor the retained fallback ${KERNEL_FALLBACK:-none} (upstream scripts/install-64k-kernel)"
+      flavor=unknown
+    fi
+    if [ "$flavor" = 64k ]; then
+      [ "$ps" = "$KERNEL_PAGE_SIZE" ] && log "$alias: page size $ps OK" \
+        || fail "$alias: page size '$ps' != $KERNEL_PAGE_SIZE (not the 64 KiB kernel)"
+    elif [ "$flavor" = 4k ]; then
+      [ "$ps" = 4096 ] && log "$alias: page size $ps OK (fallback)" \
+        || fail "$alias: page size '$ps' != 4096 on the 4 KiB fallback kernel"
+    fi
+    case " $cmd " in
+      *" $KERNEL_REQUIRED_CMDLINE "*) log "$alias: $KERNEL_REQUIRED_CMDLINE OK" ;;
+      *) fail "$alias: '$KERNEL_REQUIRED_CMDLINE' missing — RDMA registration and ~7.2 GiB of RAM; install nvidia-spark-grub-kho" ;;
+    esac
+    if [ -z "${DRIVER:-}" ] || [ "$drv" = "$DRIVER" ]; then
+      log "$alias: driver ${drv:-unknown} OK"
+    else
+      fail "$alias: driver '$drv' != pinned $DRIVER"
+    fi
+    if [ "$flavor" = 64k ]; then
+      ssh "${SSH_OPTS[@]}" "$host" \
+        "sudo -n dkms status -m $MEMORY_SAVER_PKG | grep -q '$MEMORY_SAVER_VER' &&
+         [ \"\$(cat /sys/module/nvidia_uvm/parameters/uvm_pack_sysmem_leaf_tables 2>/dev/null)\" = Y ] &&
+         swapon --show=NAME --noheadings | grep -qx /swap-64k.img" 2>/dev/null \
+        && log "$alias: memory saver + swap-64k OK" \
+        || fail "$alias: memory saver/swap incomplete (upstream docs/memory-profiles.md)"
+    else
+      ssh "${SSH_OPTS[@]}" "$host" \
+        "systemctl is-active --quiet spark-ds41f-kernel-memory.service &&
+         [ -n \"\$(swapon --show=NAME --noheadings)\" ]" 2>/dev/null \
+        && log "$alias: memory service active with a swap file OK (fallback kernel)" \
+        || warn "$alias: memory service/swap not verifiable on the fallback kernel"
     fi
     if [ -n "${KERNEL_PKGS:-}" ]; then
       holds=$(ssh "${SSH_OPTS[@]}" "$host" "apt-mark showhold 2>/dev/null | wc -l" 2>/dev/null)

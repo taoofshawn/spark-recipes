@@ -31,13 +31,15 @@ import sys
 import tarfile
 from pathlib import Path
 
-# Trees read at build, doctor, cluster or bench time. ``host/recovery`` only: the rest of
+# Trees read at build, doctor, cluster or bench time. ``host/recovery`` and
+# ``host/kernel-memory`` (scripts/configure-swap installs its unit at serve time): the rest of
 # ``host/`` is the site's own kitchen (fan control units and the like).
 TREES = [
     "bin",
     "config",
     "docker",
     "docs",
+    "host/kernel-memory",
     "host/recovery",
     "manifests/sources",
     "packages",

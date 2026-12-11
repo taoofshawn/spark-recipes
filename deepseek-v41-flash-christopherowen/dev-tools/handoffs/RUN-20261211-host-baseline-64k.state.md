@@ -410,3 +410,19 @@ Cleanest run yet: enrolled at the screen first try; fan EC-refused as on the oth
 unit refused, clean cleanup); saver installed AND swapped in the same pass (nv-monitor stopped
 first), packing **Y** immediately, no manual completion needed. CUDA True. srcversion matches pin.
 **6d14 end state: identical to 6d24/6d90.** Remaining: 0f0b (head) — last one.
+
+### KVM enrollment #4 — spark-0f0b (head) COMPLETE; ALL FOUR MIGRATED (2026-12-11, night)
+
+Took three attempts: attempt 1's `--timeout 120` never landed (set in the same SSH chain as the
+reboot — raced the shutdown) and the HDMI was loose, so the 10 s screen was missed; attempt 2 was
+staged + timeout-verified (NVRAM attrs=7, 120 s) but the owner missed the screen again; attempt 3
+succeeded. Lesson: **set `--timeout` in its own SSH command and verify the NVRAM variable BEFORE
+the reboot chain** (the `python3 -c` efivars check). Fan EC-refused as on the other three; saver
+installed and swapped same-pass (nv-monitor stopped first), packing **Y**, CUDA True, srcversion
+matches the pin.
+
+**ALL FOUR MIGRATED (2026-12-11, night):** every node `7.0.0-1019-nvidia-64k` / 65536 / kho=off /
+580.178.04 / MOK enrolled (CN=DGX Spark local module signing) / saver 0.4.1 loaded, packing Y /
+CUDA True. Fan EC-refused on all four (recorded; fan_control stays false; F4 caveat applies to
+bench comparability). The tp4-ring flip sequence is next (runbook §4): regenerate, flip lane.env,
+restart, proxy, doctor, bench.

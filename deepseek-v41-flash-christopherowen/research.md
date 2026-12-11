@@ -1380,6 +1380,39 @@ pin), the flip-back + promotion, and an optional repeat of the c8 arm.
 
 ---
 
+## 2026-12-10 — O5: carry upstream PR #1389 so a corrupted request fails instead of killing rank 0
+
+**what:** site patch **O5** (the fifth) — PR #1389 applied verbatim to `packages/spark_ds41/`:
+`_quarantine_corrupted_sink_outputs` now stores a `RequestError(code="numerical_corruption", …,
+retryable=True)` in `grammar_compile_error_reqs` instead of the bare f-string, plus the PR's
+msgpack round-trip assertions in `tests/v1/worker/test_blast_radius.py`. Both post-images hash to
+the PR's own blobs (`d0aaeebc3`, `7f6bdd2ef`), so this is the PR as filed, not a paraphrase. The
+fix exists **only as that unmerged PR**: `main` carries no `packages/` change, so re-pinning could
+not have picked it up. Commit `0aa36fc`; no promotion.
+
+**evidence it was not active before O5:** the running image is the release build — its
+`spark_ds41.tree` label is `f35e4da7…`, which is the pre-O5 tree; in that file the assignment was the
+bare f-string and `RequestError` appeared 0 times (checked in the live container 2026-12-10, and again
+in the vendored tree before this commit). Upstream's own lab plus several sites reproduce the crash on
+the released tag (#1388), so the exposure is live on this lane: one `SinkOutcome.CORRUPTED` request
+would take rank 0 — and the cluster — down.
+
+**validation plan** (`dev-tools/handoffs/HANDOFF-ds41f-1209-o5-request-error-20261210.md`): derive the
+new `spark_ds41` tree on a Linux node (`tree_digest` hashes `str(relative)`, so a Windows run gives a
+different value), pin it in `upstreams.lock.json` + `config/cluster.json` + `site/lane.env`, build
+`spark-ds41f:1209-o5`, prove the fix CPU-only — the **old** image must fail the PR's assertion and the
+new one must pass — then the only lane-down part: stop, sync, start, KV line must stay
+12,032,860 / 11.48×, health + spot gates. `build prepare` must not rewrite the lock: if it does, the
+derived value was wrong.
+
+**retirement:** O5 retires at the next re-pin that carries #1389 upstream — then the local edit is
+replaced by the tag pin per upstream's change discipline (do not carry both). Until then it is a
+load-bearing site patch and must be re-applied on every re-vendor.
+
+**measured:** see `dev-tools/handoffs/REPORT-ds41f-1209-o5-20261210.md` (run state recorded there).
+
+---
+
 ## Template for the next entry
 
 ```markdown

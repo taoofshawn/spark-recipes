@@ -4,14 +4,14 @@
 - **pin:** tag **`spark-ds41f-1209`** (annotated, 2026-12-09) → commit
   `dd8841721b1d2f1eab130fed662d130ac3878d9c`
 - **vendored:** 2026-12-09, closure-only (**1,087** files from the 1209 closure and the trees the
-  build reads; the site layer edits 3 of them and adds 2, so 1,084 are byte-identical to the pin
+  build reads; the site layer edits 5 of them and adds 2, so 1,082 are byte-identical to the pin
   and **1,090 tracked files** carry this record).
   `.git` stripped; this tree is a subdirectory of `spark-recipes`, so `deployment.repository` is
   *this* repo and `deployment.path` is
   `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.
 - **layout:** vendored in-repo (this subdirectory), not a fork and not a standalone checkout. A
   fork would have to be updated and reconciled for every upstream change; a standalone checkout
-  at the repo root would change what every node pulls. In-repo costs only the four site patches
+  at the repo root would change what every node pulls. In-repo costs only the five site patches
   below. Tooling: `../dev-tools/vendor/` — the closure-only extraction and the site appliers.
 - **supersedes:** the 1126 vendor (2026-12-02) and, before it, the 1120 adoption.
 
@@ -52,7 +52,7 @@ the other 87 `manifests/suites` histories, `manifests/baselines`/`benchmarks` (r
 Nothing in build, doctor, cluster or start reads them; `manifests/sources` is complete, so
 `doctor`'s source-manifest check and `build prepare --lock` are unaffected.
 
-## The four site patches (re-apply after every re-vendor)
+## The five site patches (re-apply after every re-vendor)
 
 Each one exists because this checkout is **not** the repository root, and upstream's tooling
 assumed it was. Scripts: `../dev-tools/vendor/appliers/` (tracked); the closure-only extraction
@@ -64,6 +64,7 @@ they run against is `../dev-tools/vendor/closure/` — see `../dev-tools/vendor/
 | O2 | `spark_ds41f/config.py` | `git status --porcelain --untracked-files=all -- .` and `git ls-files -z -- .` | the repo-wide checks see every other recipe → "deployment requires a clean local repository" forever |
 | O3 | `spark_ds41f/cluster.py` | `profile_committed()` resolves `config/*.json` under the checkout's own path (via `git rev-parse --show-toplevel`) | git resolves `REV:config/x.json` from the top level → always False → the first `cluster sync` aborts "the deployed commit does not carry it" |
 | O4 | `config/site.json` (**new**, `git add -f`) | `{"shape": "tp4-ring-4k"}` | ignored by upstream's `.gitignore`; without it every node falls back to the recipe's `default_shape` |
+| O5 | `packages/spark_ds41/spark_ds41/scheduler/mixin.py` + `packages/spark_ds41/tests/v1/worker/test_blast_radius.py` | carry upstream **PR #1389** verbatim: the quarantine stores a `RequestError(code="numerical_corruption", …, retryable=True)` instead of a bare `str`, plus the PR's msgpack round-trip test | a request flagged `SinkOutcome.CORRUPTED` is the one case that kills the APIServer: `grammar_compile_error_reqs` is typed as `RequestError`, so msgspec rejects the string, `AsyncLLM.output_handler` dies and rank 0 exits — every in-flight request fails and the cluster is down until restart (#1388). Re-apply = re-apply PR #1389 (unmerged) until a tag carries it |
 
 `config/cluster.json` is also rewritten for this site. It is a **site file**, not a patch: the
 release lock lives in `releases/spark-ds41f-1209/cluster.json` and is untouched. The per-setting
@@ -118,9 +119,11 @@ print("CR-bearing text files:", len(bad)); bad and print("\n".join(bad))
 PY
 
 # 2. only the intended files differ from the pin (a bare clone at the tag as <upstream.git>)
-#    expect exactly 3 modified (config/cluster.json, spark_ds41f/{config,cluster}.py),
+#    expect exactly 5 modified (config/cluster.json, spark_ds41f/{config,cluster}.py, and the two
+#    O5 files packages/spark_ds41/spark_ds41/scheduler/mixin.py plus
+#    packages/spark_ds41/tests/v1/worker/test_blast_radius.py),
 #    2 added (config/nodes-ring4.json, config/site.json) and this file;
-#    1,084 of the 1,089 pin files byte-identical.
+#    1,082 of the 1,089 pin files byte-identical.
 
 # 3. it still works — on a node, or in WSL from a stand-in repo (the CLI imports fcntl):
 python3 bin/spark doctor                    # configuration OK

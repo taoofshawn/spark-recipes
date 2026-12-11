@@ -30,12 +30,17 @@ SUB = "deepseek-v41-flash-christopherowen"
 # and flip back (the default) in the commit that precedes the promotion.
 BRANCH = os.environ.get("RECIPE_DEPLOY_BRANCH", "main")
 SOCKETS = "wlP9s9"
-SITE_SHAPE = "tp4-ring-4k"
-# The #1391 mitigation for this site shape: `copy_drafts_max_drafts` caps the draft-copy padding,
+# Shape this site is cabled as: upstream's qualified four-node switchless ring shape. The 4 KiB
+# variant is retained as the rollback (owner, 2026-12-11) and re-pointed at the retained fallback
+# kernel, so a rollback needs no package change. Open item F1 removes it once 64 KiB is validated
+# and healthy. Reproduce the parked (MOK-enrollment-pending) tree with
+#   RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30 python3 site-values.py config/cluster.json
+SITE_SHAPE = os.environ.get("RECIPE_SHAPE", "tp4-ring")
+# The #1391 mitigation for the site shape: `copy_drafts_max_drafts` caps the draft-copy padding,
 # which is what costs the KV pool its capacity at this pin (10,394,503 tokens instead of the
 # 12,033,690 the same 10.5 GiB pool measured on 1120/1126). Default unset; when set it adds the
-# shape's `speculative` block. Reproduce this tree with
-#   RECIPE_COPY_DRAFTS=30 python3 site-values.py config/cluster.json
+# site shape's `speculative` block. Per D7 the mitigation is NOT applied to `tp4-ring` — the
+# switch exists for the rollback shape only.
 COPY_DRAFTS = os.environ.get("RECIPE_COPY_DRAFTS")
 
 p = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "config/cluster.json")
@@ -84,30 +89,32 @@ SITE_NOTE = (" Site: 2-PF subset (rocep1s0f0/f1, one HCA per neighbour), control
 if not ring["notes"].endswith(SITE_NOTE):
     ring["notes"] += SITE_NOTE
 
-# The shape this host boots. Upstream's qualified `tp4-ring` needs the 64 KiB-page kernel plus
-# the out-of-tree memory-saver module; this host runs DGX OS's stock 4 KiB-page kernel without
-# it, which upstream ships as the `tp3-triangle-4k` fallback and documents for four nodes as an
-# externally reported (unqualified) sizing. Same pattern: inherit the base shape, override the
-# host kernel and the sizing. It has no benchmark of its own, so `cluster start` needs
-# `--unqualified-shape`.
-d["shapes"][SITE_SHAPE] = site_shape = {
-    "extends": "tp4-ring",
-    "nodes_config": "config/nodes-ring4.json",
-    "host": {"kernel": {"release": "6.17.0-1032-nvidia", "page_size": 4096,
-                        "memory_saver_required": False}},
-    "sizing": {
-        "max_model_len": 1048576,
-        "max_num_seqs": 16,
-        "max_num_batched_tokens": 8192,
-        "kv_cache_memory_bytes": 11274289152,
-        "prefix_cache_retention_interval": 8192,
-    },
-}
-if COPY_DRAFTS:
-    site_shape["speculative"] = {"copy_drafts_max_drafts": int(COPY_DRAFTS)}
-site_shape["notes"] = ("site-shawndo: the 2026-10-17 four-node 4 KiB receipt's sizing (1M ctx, 16 seqs, "
-                       "8,192 batched, KV 10.5 GiB) on the stock 4 KiB-page kernel without the memory "
-                       "saver. Unqualified: no release benchmark covers this site shape.")
+# The shape this host boots — built ONLY when the site shape is not `tp4-ring` itself: assigning
+# into `d["shapes"]` unconditionally would overwrite the pin's own qualified shape. The 4 KiB
+# block is the rollback: the 2026-10-17 four-node 4 KiB receipt's sizing on the retained
+# `7.0.0-1019-nvidia` 4 KiB kernel without the memory saver (a rollback needs no package change).
+# It has no benchmark of its own, so `cluster start` needs `--unqualified-shape`.
+if SITE_SHAPE != "tp4-ring":          # never overwrite the pin's own qualified shape
+    d["shapes"][SITE_SHAPE] = site_shape = {
+        "extends": "tp4-ring",
+        "nodes_config": "config/nodes-ring4.json",
+        "host": {"kernel": {"release": "7.0.0-1019-nvidia",   # upstream's retained 4 KiB fallback
+                            "page_size": 4096,
+                            "memory_saver_required": False}},
+        "sizing": {
+            "max_model_len": 1048576,
+            "max_num_seqs": 16,
+            "max_num_batched_tokens": 8192,
+            "kv_cache_memory_bytes": 11274289152,
+            "prefix_cache_retention_interval": 8192,
+        },
+    }
+    if COPY_DRAFTS:
+        site_shape["speculative"] = {"copy_drafts_max_drafts": int(COPY_DRAFTS)}
+    site_shape["notes"] = ("site-shawndo rollback: the 2026-10-17 four-node 4 KiB receipt's sizing on the "
+                           "retained 7.0.0-1019-nvidia 4 KiB kernel without the memory saver. Unqualified: "
+                           "no release benchmark covers it. 6.17.0-1032-nvidia retired 2026-12-11 "
+                           "(KHO root cause; kho=off is upstream's fix).")
 d["default_shape"] = SITE_SHAPE
 
 # The name the model-name proxy forwards to. Upstream serves `deepseek-v4.1-flash`; clients are

@@ -16,7 +16,7 @@ is for a rebuild.
 | network | four QSFP56 cables, switchless ring rank0→1→2→3→0 |
 | mgmt | `wlP9s9` (10.69.43.0/16) reachable from the head; passwordless SSH head→workers as one user with passwordless `sudo` |
 | disk | ≈480 GiB per node (weights + Engram tables read from disk + caches); the **build host** also needs 64 GiB free memory |
-| kernel | **stock 4 KiB pages** (`6.17.0-1032-nvidia`). This lane does *not* need the 64 KiB kernel or the memory saver (that is upstream's qualified `tp4-ring`; we run the 4 KiB `tp4-ring-4k`) |
+| kernel | upstream's pinned pair (`upstream/config/kernel-trial.json`): **`7.0.0-1019-nvidia-64k`** (64 KiB pages, `kho=off`, driver `580.178.04`, memory saver) for `tp4-ring`, or the retained **`7.0.0-1019-nvidia`** 4 KiB fallback for the parked `tp4-ring-4k` (MOK enrollment pending). The 6.17.0-1032-nvidia pin retired 2026-12-11 (§2 of the run ledger) |
 
 ## 1. Host baseline — per node
 
@@ -33,11 +33,51 @@ The `splash` change takes effect at the next reboot: **[REBOOT]**.
 
 **Do not** apply upstream's "management port off wireless" recommendation — this site's
 management network *is* the wireless `wlP9s9`. `sudo nmcli radio wifi off` would cut the
-cluster off. Likewise skip the 64 KiB kernel, the memory saver and the modeset migration:
-they are a host baseline shared by all four lanes, deliberately not adopted (see
-`../../AGENTS.md`).
+cluster off.
 
-## 2. Fabric — [DISRUPTIVE]
+## 2. Host baseline: 64 KiB kernel, swap, memory saver, fan control
+
+Target state: upstream's qualified host (`upstream/config/kernel-trial.json`) — kernel
+`7.0.0-1019-nvidia-64k` (five packages @ `7.0.0-1019.19~24.04.2`), driver `580.178.04`,
+`kho=off` on the command line (`nvidia-spark-grub-kho`, shipped by DGX OS 26.09.2), the
+16 GiB `/swap-64k.img` + memory policy, the signed memory saver, fan control. One node at a
+time, workers first; the retained 4 KiB kernel `7.0.0-1019-nvidia` stays installed as the
+rollback on every node.
+
+With **Secure Boot on**, the two DKMS modules need one MOK enrollment per node at a firmware
+console (work order §5.1: stage with `mokutil --import`, reboot, **Enroll MOK → Continue →
+Yes → password → Reboot**). Until that is done the lane is PARKED: boot the fallback kernel
+and serve `tp4-ring-4k` (`RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30` regenerates the
+site tree; `site/lane.env` carries `SHAPE_UNQUALIFIED=1`).
+
+```bash
+cd upstream
+# 0) DGX OS 26.09.2 uniform, firmware flashed (fwupdmgr), chrony without rtcsync:
+sudo scripts/configure-time-sync                      # EC clock-write latch cause removed
+# 1) 64 KiB kernel + GRUB pin (needs nvidia-spark-grub-kho; driver 580.178.04 first — the
+#    archive's +2 modules package strictly bounds nvidia-kernel-common-580 == 580.178.04,
+#    see site/fabric/scripts/node/host/driver-align-178.sh):
+sudo bash ../site/fabric/scripts/node/host/driver-align-178.sh
+sudo bash ../site/fabric/scripts/node/host/kernel-align-64k.sh .
+sudo apt-get install -y linux-image-7.0.0-1019-nvidia  # the retained 4 KiB rollback
+sudo reboot                                            # [REBOOT] — boot the 64 KiB entry
+uname -r; getconf PAGESIZE; grep -o kho=off /proc/cmdline
+# 2) swap + memory policy:
+sudo scripts/configure-swap                            # /swap-64k.img, THP never, 45166
+# 3) fan control, then the memory saver — both need the enrolled MOK key (Secure Boot):
+sudo scripts/install-fan-control                       # stages the key; re-run after enrolment
+sudo scripts/install-memory-saver                      # refuses until the key is enrolled
+cat /sys/module/nvidia_uvm/parameters/uvm_pack_sysmem_leaf_tables   # Y
+```
+
+Gate values (upstream `docs/setup.md` §2 check): `getconf PAGESIZE` → `65536`, packing `Y`,
+`/swap-64k.img` active, `spark-ds41f-kernel-memory.service` active, `kho=off` on
+`/proc/cmdline`. Rollback: boot the retained `7.0.0-1019-nvidia` entry (GRUB pin file
+`/etc/default/grub.d/zz-spark-kernel-trial.cfg`), serve `tp4-ring-4k`; the memory service
+activates the matching swap and stock UVM loads (upstream `docs/setup.md` §"Revert the
+64 KiB kernel").
+
+## 3. Fabric — [DISRUPTIVE]
 
 This recipe carries its own copy of the shared fabric facts and the committed netplan under
 `site/fabric/` (identical contract to the other three lanes).
@@ -66,7 +106,7 @@ The NCCL library this lane uses is **inside its image** (`local.spark-ds41f.nccl
 Nothing is installed at `~/.local/lib/nccl-patched*` for this lane; the host four-PF library
 remains for the other lanes and `preflight.sh` still verifies it as host state.
 
-## 3. Site configuration and weights
+## 4. Site configuration and weights
 
 ```bash
 cd upstream
@@ -82,7 +122,7 @@ tree). Verify per node:
 ls ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e10*/ | wc -l
 ```
 
-## 4. Image — on the head, with the lane down
+## 5. Image — on the head, with the lane down
 
 ```bash
 cd upstream
@@ -101,7 +141,7 @@ identity per node. The result must carry six tree labels equal to
 `releases/spark-ds41f-1209/cluster.json`'s `expected_labels` (see `site/lane.env`
 `EXPECTED_LABELS`).
 
-## 5. Serve
+## 6. Serve
 
 ```bash
 cd ../            # the recipe directory
@@ -123,7 +163,7 @@ path, and upstream pins them `100755`:
 git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the executed scripts/*
 ```
 
-## 6. Gates — within minutes of `/v1/models` 200
+## 7. Gates — within minutes of `/v1/models` 200
 
 - one name `deepseek-v41-flash`, `max_model_len` 1,048,576;
 - a chat round-trip and a forced tool call with `chat_template_kwargs:{"thinking":true}`;
@@ -136,7 +176,7 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
 - one ~993K-token prefill with MemAvailable recorded before/after;
 - `bin/start.sh` from another lane **refuses** while this one serves.
 
-## 7. Known-bad signatures
+## 8. Known-bad signatures
 
 | symptom | cause |
 |---|---|
@@ -148,17 +188,18 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
 | image build refuses | ≥64 GiB free memory and no `spark-ds41f` container |
 | `Permission denied` running `bin/spark` or `scripts/memguard*.sh` on a node | the vendor pass committed the tree `100644`; upstream pins the executed paths `100755` (the 1209 tree carries all 130 of them). Restore modes with `git update-index --chmod +x`, push, pull — see `upstream/VENDORED-AT.md` step 4. Do not chmod on the node |
 | `rw mount source is unavailable: …/upstream/cache` | `{checkout}/cache` must exist on every node before the first start; `cluster sync` creates it at 1209, older pins need the `mkdir` above |
-| `cluster start` refuses: "the nodes run different kernels" | new at 1209: every rank must report the same `uname -r` and page size; boot them all into `6.17.0-1032-nvidia` |
+| `cluster start` refuses: "the nodes run different kernels" | new at 1209: every rank must report the same `uname -r` and page size; boot them all into the same entry of the pinned pair (`7.0.0-1019-nvidia-64k`, or the retained `7.0.0-1019-nvidia` while parked) |
 | `shape tp4-ring-4k: unset belong to every shape, not one` | `unset` is an arm-overlay key, not a shape key (`scripts/recipe.py:58`, rejection at `:166`); measure an unset arm by deleting the key from the extended shape |
 | NCCL hangs / QP RTR timeout | fabric wiring — `site/fabric/preflight.sh` first |
 | the container exists from a previous run | `./bin/stop.sh` (captures logs, removes) |
 | boot reads slow | JIT warm-up; never bench cold |
 
-## 8. What is deliberately NOT here
+## 9. What is deliberately NOT here
 
 - **No cross-lane coordination** — `./bin/start.sh` refuses while anything else serves
   (`bin/guard.sh`, fail-closed), and `./bin/stop.sh` captures logs then removes this lane's
   containers.
 - **No performance baselines** — they live in the `dev` branch's `research.md` with dates and caveats.
-- **No host-baseline migration** (64 KiB kernel, memory saver, modeset, NVMe tuning): shared
-  with the other three lanes, out of scope for this recipe.
+- **No upstream-unqualified shape claim on `tp4-ring`** — it is upstream's own qualified shape
+  (its 1209 suite receipt). The `tp4-ring-4k` rollback remains unqualified (`--unqualified-shape`)
+  until this site promotes a bench run.

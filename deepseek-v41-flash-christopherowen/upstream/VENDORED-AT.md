@@ -71,6 +71,25 @@ release lock lives in `releases/spark-ds41f-1209/cluster.json` and is untouched.
 table with a verdict for each difference is in the recipe's `README.md`;
 `dev-tools/vendor/appliers/site-values.py` is the executable version of it.
 
+**2026-12-11 shape change (host-baseline run).** The applier's served shape is now env-driven
+(`RECIPE_SHAPE`, default **`tp4-ring`** — upstream's qualified shape, owner decision D4/D7: the
+`copy_drafts_max_drafts` mitigation is never applied to it). The site-specific block —
+`tp4-ring-4k` — is built **only when `RECIPE_SHAPE` names it**, and is re-pointed at upstream's
+retained 4 KiB fallback kernel `7.0.0-1019-nvidia` (the 6.17.0-1032-nvidia pin retired:
+the "7.x breaks ring NCCL" reason was the KHO root cause, fixed by `kho=off`, which the
+DGX OS 26.09.2 OTA supplies via `nvidia-spark-grub-kho`). While the MOK enrollment for the
+memory-saver/fan-control signing key is pending, the served tree is reproduced with
+**`RECIPE_DEPLOY_BRANCH=dev RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30`**; after the
+enrollment, `RECIPE_DEPLOY_BRANCH` alone (plus the flip-back to `main` before promotion).
+The vendored closure also gained `host/kernel-memory/` at this point — `scripts/configure-swap`
+installs its unit at serve time and the extraction had missed it (blob-SHA-verified against the
+pin). Site host tooling renamed the same day: `site/fabric/scripts/node/host/`
+`kernel-align-fresh.sh` → **`kernel-align-64k.sh`** (thin wrapper over upstream's
+`scripts/install-64k-kernel`) and `driver-align-173.sh` → **`driver-align-178.sh`** (pins the
+580.178.04 component set; the archive no longer carries it — Launchpad builds 33482155/33482154).
+Re-apply recipe for the shape block: run `site-values.py` per the env lines above; the aligners
+carry their own runbooks in-file.
+
 **Deployment branch — `dev` for the validation window, `main` at rest.** For the 1209 cut-over the
 owner validates on the sparks before promoting, so `deployment.branch` here and `DEPLOY_BRANCH` in
 `site/lane.env` both say **`dev`** until the gates pass. `cluster sync` accepts only a commit

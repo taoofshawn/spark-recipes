@@ -37,52 +37,42 @@ recipe reads them. The `model-name-proxy` container stays on purpose (owner deci
 | upstream pin | **`spark-ds41f-1209`** → commit `dd884172` (details in `upstream/VENDORED-AT.md`) |
 | vendored tree | `upstream/` — 1,090 tracked files: 1,089 from the pin (1,084 byte-identical, 3 site-edited, 2 site-added) plus this recipe's re-vendor record |
 | image | **`spark-ds41f:1209-o5`**, built locally on a node with `upstream/bin/spark build image` (not pulled from a registry); six source-tree labels, and `spark_ds41.tree` is the O5-patched tree. The release's own `spark-ds41f:1209` stays on every node as the rollback |
-| shape | `tp4-ring-4k` — 1M-token context, 16 concurrent requests, 8,192-token batches, 10.5 GiB KV cache per rank, stock 4 KiB-page kernel |
+| shape | `tp4-ring-4k` — 1M-token context, 16 concurrent requests, 8,192-token batches, 10.5 GiB KV cache per rank, on the retained 4 KiB fallback kernel `7.0.0-1019-nvidia` (parked while the MOK enrollment is pending; `tp4-ring` on the 64 KiB kernel is the target) |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
 | endpoint, direct | `http://10.69.43.170:8000/v1`, model `deepseek-v41-flash` |
 | endpoint, stable name | `http://10.69.43.170:4000/v1`, model `spark-llm` — the `model-name-proxy` forwards to `:8000` |
 | container | one name on every node: `spark-ds41f` |
 
-## This lane serves a 4 KiB-page shape, not upstream's qualified one
+## The host is on upstream's kernel pair; the lane is parked on the 4 KiB fallback
 
-Upstream benchmarks and qualifies a four-node shape called `tp4-ring`: 32 concurrent requests, a
-16.5 GiB KV cache, and a kernel built with **64 KiB memory pages** plus a small out-of-tree kernel
-module (the "memory saver") that frees about **1.8 GiB per node**.
+The 2026-12-11 host-baseline run moved all four nodes onto the kernel pair upstream qualifies
+`tp4-ring` on (`upstream/config/kernel-trial.json`): `7.0.0-1019-nvidia-64k` (64 KiB pages) with
+driver `580.178.04`, and the retained `7.0.0-1019-nvidia` 4 KiB fallback. It also retired the
+old 6.17.0-1032-nvidia pin, whose "7.x breaks ring NCCL" reason was really the KHO root cause:
 
-This lane serves `tp4-ring-4k` instead: 16 concurrent requests, 8,192-token batches, a 10.5 GiB
-KV cache, and the **stock kernel with 4 KiB pages** and no extra module. That is not an
-invention — it is the variant upstream's own `docs/setup.md` documents for hosts exactly like
-this one (kernel `6.17.0-1032-nvidia`, Secure Boot on, no memory saver).
+- **Root cause.** The 7.0 kernel is built with `CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y` and
+  `CONFIG_CMA_SIZE_MBYTES=0`. Its Kexec HandOver scratch pages stay migrate-CMA without being
+  counted, so long-term pins such as `ibv_reg_mr` fail with `ENOMEM` under memory pressure
+  (switchless-ring NCCL/RoCE break), and ~7.2 GiB more RAM is reserved at boot.
+- **Fix.** `kho=off` on the kernel command line — DGX OS 26.09.2 ships it through the
+  `nvidia-spark-grub-kho` package, which the 2026-12-11 OTA put on every node. Measured here:
+  the boot log's reserved figure dropped from 6.03 GiB (6.17-4k) to 3.94 GiB (7.0-64k,
+  `kho=off`).
+- **Why the lane is parked anyway.** Upstream's qualified `tp4-ring` additionally requires the
+  **memory saver**, a signed DKMS module. With Secure Boot on, that module (and fan control)
+  cannot load until the owner enrols the staged MOK signing key at each node's console — the one
+  human step the 2026-12-11 run could not complete (no keyboard/monitor attached). So the lane
+  serves the **rollback shape `tp4-ring-4k` on the retained `7.0.0-1019-nvidia` 4 KiB fallback
+  kernel** until that enrollment lands. The old 6.17.0-1032-nvidia kernel is retired either way;
+  a rollback needs no package change, only a GRUB entry.
 
-Because upstream has not benchmarked this shape, `cluster start` refuses to launch it unless it
-is told the shape is unqualified. This recipe passes `--unqualified-shape` (baked into
-`bin/start.sh` through `site/lane.env`); the flag disappears once this site promotes its own
-benchmark run into upstream's suite list.
-
-### Why 4 KiB pages and not 64 KiB
-
-Two independent reasons, neither of which is about other recipes:
-
-1. **Our hosts are pinned to the 6.17 kernel line.** `6.17.0-1032-nvidia` is the kernel that
-   works on this ring: the 7.x line breaks switchless-ring NCCL/RoCE (a memory-registration
-   failure that escalates into an out-of-memory deadlock; see upstream forum threads 383023 and
-   381911), and the 7.0 line also reserves about **7.2 GiB more RAM at boot**. The kernel
-   packages are held with `apt-mark hold` on all four nodes so an unattended upgrade cannot move
-   them. Upstream's qualified shape wants `7.0.0-1019-nvidia-64k` **plus** the
-   `dgx-spark-memory-saver` kernel module, which is pinned to that same 7.0 line — a different
-   kernel line from the one this cluster runs.
-2. **The 4 KiB shape is upstream's documented fallback.** `docs/setup.md` calls it the shortest
-   path to a running service, because it needs no kernel change and no out-of-tree module, and
-   records an external site on exactly our kernel (Secure Boot, no memory saver) holding 18–21
-   GiB free per node through a ~993K-token prefill. Upstream also ships a first-class 4 KiB
-   shape of its own (`tp3-triangle-4k`). The price is stated: 64 KiB pages plus the memory saver
-   are what pay for 32 concurrent requests and the 16.5 GiB KV cache.
-
-A 64 KiB kernel **is** available for our line (`linux-image-6.17.0-1032-nvidia-64k`, version
-`6.17.0-1032.32` in `noble-updates`), so this is a choice rather than a constraint. But adopting
-upstream's qualified shape would mean changing the kernel line *and* adding an out-of-tree
-module on four hosts that are currently serving, then re-benchmarking — a separate,
-reboot-heavy project, not a side effect of a re-vendor.
+`tp4-ring` (32 concurrent requests, 16.5 GiB KV, 64 KiB pages + memory saver) is what the
+cluster serves once the MOK is enrolled, the saver installed and `kho=off` verified:
+unset `RECIPE_SHAPE` (the applier defaults to it), regenerate, set
+`SHAPE="tp4-ring"` + `SHAPE_UNQUALIFIED=0` in `site/lane.env`, repoint GRUB, reboot.
+`tp4-ring-4k` (16 concurrent requests, 8,192-token batches, 10.5 GiB KV) is upstream's own
+documented fallback sizing, now carried on the 7.0-line fallback kernel; it stays
+`--unqualified-shape` until this site promotes a bench run into upstream's suite list.
 
 ## How this recipe differs from upstream
 
@@ -160,12 +150,12 @@ is not a change to upstream's code.
 | 5 | `shapes.tp4-ring.environment.NCCL_IB_GID_INDEX` — a numeric index selecting which IPv4 RoCE address NCCL uses on each port. Ours: not set. Upstream: `3` at 1126, **not set at 1209** — the release discovers each HCA's IPv4 RoCE v2 GID from the node map's `roce_subnets`. | An index depends on the order the kernel happens to list IPv4 addresses, which this recipe does not control; if it changes, the ring breaks at start-up with "invalid usage". We let sparknet find the address by subnet instead (`SPARKNET_ROCE_SUBNETS`), and `site/gate-gid-slot.sh` checks the real state instead of trusting a number. | **Retired by upstream at 1209** — both sides are now unset, for the same reason. |
 | 6 | `shapes.tp4-ring.nodes_config` — which node map the ring shape reads. Ours: `config/nodes-ring4.json`. Upstream: `config/nodes-ring4.local.json`. | A consequence of O1: upstream's filename cannot be committed. | **Keep.** |
 | 7 | `PYTORCH_CUDA_ALLOC_CONF` — the CUDA allocator's behaviour. Ours: not set at either level, so both shapes inherit upstream's `garbage_collection_threshold:0.6`. Upstream: `garbage_collection_threshold:0.6` on the base shape. | At 1126 our 4 KiB shape had to override it (`expandable_segments:True,garbage_collection_threshold:0.6`) because that engine's contiguous-pool path skipped on non-64 KiB pages and the replacement was only an open PR (#1348). The 1209 runtime pre-sizes its contiguous (Order-13) pools for every shape, and upstream's own 4 KiB shape (`tp3-triangle-4k`) carries no override, so the site override is gone. | **Reverted at 1209.** Keep it absent; re-add only with a measured reason. |
-| 8 | The `shapes.tp4-ring-4k` shape as a whole — the profile we actually serve: 16 concurrent requests, 8,192-token batches, 10.5 GiB of KV cache, on the stock 4 KiB-page kernel with no memory-saver module. Upstream has no equivalent in `cluster.json`. | Upstream's qualified four-node shape needs the 64 KiB-page kernel plus an out-of-tree memory-saver module — a different kernel line than this host runs. The 4 KiB variant is upstream's own documented fallback for exactly this kernel. | **Keep.** Re-examine only if this host moves to the 64 KiB kernel and memory saver; then upstream's shape covers us and this one retires. |
-| 9 | `default_shape` — the shape used when none is named. Ours: `tp4-ring-4k`. Upstream: `tp4-ring`. | Our default should be the shape this host can actually boot. | **Keep.** |
+| 8 | The `shapes.tp4-ring-4k` shape as a whole — the rollback (and, while the MOK enrollment is pending, the profile we actually serve): 16 concurrent requests, 8,192-token batches, 10.5 GiB of KV cache, on the retained 4 KiB fallback kernel `7.0.0-1019-nvidia` with no memory-saver module. Upstream has no equivalent in `cluster.json`. | Upstream's qualified four-node shape needs the 64 KiB-page kernel plus the memory-saver module, which cannot load until the signing key is enrolled in MOK. The 4 KiB sizing is upstream's own documented fallback, re-pointed (2026-12-11) from the retired 6.17.0-1032-nvidia kernel at the retained `7.0.0-1019-nvidia` fallback — so a rollback needs no package change, only a GRUB entry. | **Keep for now.** Open item F1 deletes it once 64 KiB has been validated and healthy for a settled period. |
+| 9 | `default_shape` — the shape used when none is named. Ours (generated tree, MOK pending): `tp4-ring-4k`; the applier's default (`RECIPE_SHAPE` unset) is `tp4-ring`. Upstream: `tp4-ring`. | While parked, the default must be the shape the hosts can actually boot (the 4 KiB fallback kernel). The moment the saver is installed, `RECIPE_SHAPE` unset regenerates the tree onto upstream's qualified default. | **Keep the mechanism; flip the value at the MOK enrollment.** |
 | 10 | `serve_args[*].served-model-name` — the model name clients put in API requests. Ours: `deepseek-v41-flash`. Upstream: `deepseek-v4.1-flash`. | The `model-name-proxy` container presents one stable client-facing name (`spark-llm`) and forwards to this backend name; clients are configured against it. Adopting upstream's name would 404 every completion unless the proxy configuration and the clients changed in the same window. | **Keep** (owner decision 2026-12-06: not yet). |
 | 11 | `environment.SPARKNET_ROCE_HOST_WAKE`, `…_IDLE_SPIN_MS`, `…_PREFILL_POLL_BUSY` — the idle-parking knobs. Ours: upstream's values (`1`, `25`, `1`). Upstream: the same, from the release lock. | These are sparknet v0.6.0's own settings: the proxy parks on a futex after a short spin (host-wake enabled), and switches to poll-busy on large prefill chunks. They replace our S1 knobs (`SPARKNET_ROCE_WFE`, `…_SLICE_US`, `…_DRAIN_US`), which do not exist in v0.6.0. | **Inherited; do not re-add the old knobs.** |
 | 12 | The `glp` block — an optional "steered" variant of the model (GLP-27): a second served name with a small vector file that nudges the model's behaviour, applied at a set strength (`alpha`). Ours: absent. Upstream: present, at `alpha 2.0`. | This lane serves one name, and the block would have every node fetch a steering vector it never serves. Removing it is the supported way to say "this site does not serve the steered variant". | **Keep absent**, unless we decide to serve the second name. |
-| 13 | `host.fan_control` — whether host tooling should expect a fan-control kernel module. Ours: `false`. Upstream: not set (defaults to true). | These nodes have no fan-control module installed (zero DKMS entries), and 1209's `doctor` respects the setting for sites that run without fans instead of warning on every run. | **Keep `false`.** |
+| 13 | `host.fan_control` — whether host tooling should expect a fan-control kernel module. Ours: `false`. Upstream: not set (defaults to true). | The fan-control module cannot load until the MOK signing key is enrolled (Secure Boot); the 2026-12-11 run installed its prerequisites and staged the key, but the enrollment needs a console. 1209's `doctor` respects the setting for sites that run without fans instead of warning on every run. | **Keep `false` until the enrollment lands**; re-running `scripts/install-fan-control` completes it, then this flips to `true`. |
 | 14 | `container.expected_labels` — the six source-tree hashes stamped on the image, used to verify that a running container matches the pinned sources. Ours: five are the release lock's values; the sixth (`spark_ds41.tree`) is O5's tree, `326e9d8c…`. Upstream: the lock's `f35e4da7…` on that one. | At 1126 we re-pinned `sparknet.tree` (`402482c6…`) because S1 changed the sparknet tree; S1 retired at 1209. O5 now edits `packages/spark_ds41`, so its label moves with the patch — `vllm 84401625`, `nccl bae6b6ad`, `tilelang 272ad5ca`, `tile_kernels cb2fa41c`, `sparknet c30a397d` are the lock's; `spark_ds41` is ours. | **One label is ours again (O5).** It returns to the lock's value when a tag carries the fix. |
 | 15 | `shapes.tp4-ring.notes` — the free-text note on the base shape. Ours appends one sentence recording this site's port selection ("2-PF subset (`rocep1s0f0`/`f1`), sockets on `wlP9s9`"). | Documentation only: it puts the site's port choice where someone reading the base shape will see it. | **Keep** (prose only, no runtime effect). |
 | 16 | `container.docker_run_args` — the container's CPU set. Ours: upstream's `0-9,15-19`. Upstream: the same. | At 1126 we narrowed it to the ten fast cores (`5-9,15-19`). 1209 pins its NCCL proxy threads to cores `0-4` (`NCCL_PROXY_CPUSET`), which our narrower set would have denied, and the recipe's own doc explains the efficiency-core parking it needs them for. The 3.0 GHz cap on `cpu5-9,15-19` (H1, below) is unaffected because it never touched the efficiency cores. | **Reverted at 1209.** |
@@ -263,10 +253,13 @@ neither is in version control. That is the top standing risk in this list.
   `iommu.passthrough=` entries on the kernel command line as a conflict. The kernel honours the
   last one, and GRUB loads `zz-tp4-perf.cfg` after the vendor's `iommu.cfg`, so the ConnectX-7
   devices really do report `identity`. What is unproven is the *benefit*, not the state.
-- **The 7.x kernel pin has two reasons.** The earlier note cited only ring-NCCL breakage (forum
-  383023). The 7.0 line also reserves about **7.2 GiB more RAM at boot** (kernel reserved
-  8.01 → 15.33 GiB, forum thread 383222). Both hold, and together they make the 4 KiB decision
-  firmer rather than weaker.
+- **The "7.x kernel pin has two reasons" claim is now retired — both symptoms had one root.**
+  The ring-NCCL breakage (forum 383023) and the extra ~7.2 GiB reserved at boot (8.01 →
+  15.33 GiB, forum 383222) are both explained by the 7.0 kernel's Kexec HandOver default
+  (`CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y`, no CMA): the scratch pages break `ibv_reg_mr` under
+  pressure and the reserve they imply is reclaimed by `kho=off` — measured on this cluster,
+  reserved 6.03 GiB (6.17-4k) → 3.94 GiB (7.0-64k with `kho=off`). The 2026-12-11 host-baseline
+  run retired the 6.17 pin for exactly this reason.
 
 ## The branch reorg (2026-12-06) and what it settled
 
@@ -337,9 +330,9 @@ already serving. If any container is running — including one left behind by a 
 port 8000 is taken, it refuses. If a node cannot be reached it also refuses, the fail-closed
 default, unless you pass `--allow-unreachable`. It then checks that `site/lane.env` and the
 vendored `config/cluster.json` agree on pin, image, shape, container name and deployment branch,
-and finally runs upstream's launcher with `--apply --replace --unqualified-shape`: `--apply`
-means "do it", `--replace` replaces an existing container, and `--unqualified-shape`
-acknowledges that no upstream benchmark covers this shape.
+and finally runs upstream's launcher with `--apply --replace`, plus `--unqualified-shape` when
+`site/lane.env` sets `SHAPE_UNQUALIFIED=1` (it does for the parked `tp4-ring-4k`; `tp4-ring`
+needs no flag) — the flag acknowledges that no upstream benchmark covers that shape.
 
 **`./bin/stop.sh`** saves each node's engine log into `logs/` **before** stopping, then stops the
 lane and **removes** the four containers — a stopped container would block the next start, and
@@ -373,7 +366,9 @@ probe (decode corruption), check for zero `NCCL WARN` lines in all four logs, an
 
 | symptom | cause and fix |
 |---|---|
-| `cluster start` refuses: "no release benchmark qualifies this shape" | Expected. This lane is `--unqualified-shape` until its own benchmark run is promoted (`site/lane.env` sets `SHAPE_UNQUALIFIED=1`). |
+| `cluster start` refuses: "no release benchmark qualifies this shape" | Expected while `tp4-ring-4k` is the served shape (`site/lane.env` sets `SHAPE_UNQUALIFIED=1`) — it stays unqualified until a bench run of ours is promoted. `tp4-ring` is upstream's own qualified shape and needs no flag. |
+| a node reports 4096-byte pages | It booted the retained 4 KiB fallback (`7.0.0-1019-nvidia`) instead of the 64 KiB default — or deliberately, while parked on `tp4-ring-4k` (correct there). Serving `tp4-ring` on it is refused; check `grep -A1 GRUB_DEFAULT /etc/default/grub.d/zz-spark-kernel-trial.cfg`, `sudo update-grub`, reboot. |
+| 'kho=off' missing from /proc/cmdline | `nvidia-spark-grub-kho` is not installed or its parameter is not applied — RDMA registration fails under memory pressure and ~7.2 GiB stays reserved. Take the DGX OS 26.09.2 OTA (the package ships with it), `sudo update-grub`, reboot; upstream `docs/recovery.md#kernel`. |
 | It refuses because something else is serving | Upstream's own check only knows its own container names. The refusal comes from this recipe's `bin/guard.sh`, which also knows the archived lanes' patterns; never launch with `upstream/bin/spark` by hand. |
 | `cluster sync` says "the deployed commit does not carry it" | The site patch that scopes the deployed-commit check to the vendored tree (O3) was lost in a re-vendor — re-apply it per `upstream/VENDORED-AT.md`. |
 | `doctor` says "tracked secret-like path" | The node map was renamed to something ending `.local.json`; upstream's secret scan treats that suffix as a credential file. It must stay `config/nodes-ring4.json`. |
@@ -381,7 +376,7 @@ probe (decode corruption), check for zero `NCCL WARN` lines in all four logs, an
 | NCCL "invalid usage" right after start | A ring port gained or lost its IPv4 RoCE address. Run `site/gate-gid-slot.sh`. |
 | Engine dies with `prompt_ids input mapping shape[0] violates packed ABI constraint` | Upstream #1356 (open): a short prompt-logprobs request beside live decoding. Keep `prompt_logprobs` and `echo`+`logprobs` off this endpoint, and run probes that send them only with the lane idle. |
 | Image build refuses | It needs at least 64 GiB of available memory and no `spark-ds41f` or `^dsv41-` container. Stop the lane first. On the 1209 build it also pulls a new base image (`docker.io/vllm/vllm-openai@sha256:9e55ab45…`, several GB) and compiles the `packages/spark_ds41` wheel, so give it network and time. |
-| `cluster start` refuses: "the nodes run different kernels" | New check at 1209: every rank must report the same `uname -r` and page size. One node booted into another kernel is enough to refuse; boot them all into `6.17.0-1032-nvidia` before starting. |
+| `cluster start` refuses: "the nodes run different kernels" | New check at 1209: every rank must report the same `uname -r` and page size. One node booted into the other kernel of the pinned pair is enough to refuse; boot them all into the same entry (`7.0.0-1019-nvidia-64k` for `tp4-ring`, the retained `7.0.0-1019-nvidia` while parked on `tp4-ring-4k`). |
 | Start prints "still starting after Nm" every minute | New at 1209: the launcher reports the head rank's latest log line while it waits. A first start compiles every kernel and can take ~45 minutes; leave it running rather than starting a second one. |
 | Head log: `msgspec.ValidationError: Expected \`object \| null\`, got \`str\`` then `AsyncLLM output_handler failed` | [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388) **on the unpatched image** (`spark-ds41f:1209`, now only the rollback): a numerically corrupt request hit the quarantine path, which crashes the APIServer — the cluster is down until it restarts. Preserve the four logs, restart with `./bin/stop.sh` (removes) and `./bin/start.sh`. If you see this on `spark-ds41f:1209-o5`, the O5 patch is missing from the running image — check `docker ps` against `site/lane.env IMAGE`. |
 | A request comes back with `code: numerical_corruption`, `retryable: true`, and the engine stays up | **That is O5 working** (see the site-layer table): the corrupt request was isolated instead of killing rank 0. Retry it; if it repeats on the same prompt, record the request and report — the underlying numerical event is #1388's subject, not a new fault. |

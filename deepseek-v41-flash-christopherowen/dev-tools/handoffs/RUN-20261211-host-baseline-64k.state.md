@@ -354,3 +354,14 @@ Owner will run the four enrollments one node at a time when the WiFi KVM devices
 - Agent side after each node's enrollment: install-fan-control → enable service →
   install-memory-saver → packing `Y` → CUDA check (runbook §3). Fleet finish (§4): regenerate
   `tp4-ring`, flip lane.env, restart, proxy up, doctor, bench.
+
+### Serial-console test (2026-12-11, night): firmware does NOT mirror to the owner's terminal
+
+Owner sat at the 6d24 terminal through a staged reboot: saw GRUB's `Loading ramdisk`, the NVIDIA
+logo, then the login prompt — **no pre-GRUB output at all** (no POST, no `Press any key to perform
+MOK management`). Two conclusions: (1) MokManager renders on the firmware's display path (HDMI)
+only, and the request was consumed by its ~10 s timeout twice now; (2) the owner's terminal is a
+Linux-side console (kernel output is `quiet`, so GRUB text + login is all it ever shows). Linux
+ttys can never show pre-boot output, and enabling the firmware's console redirection would itself
+require a visible firmware screen. **The KVM devices (HDMI + HID) are the only path** — runbook
+unchanged, re-staged after every consumed attempt (staged=1 on 6d24, kernel 7.0.0-1019-nvidia-64k).

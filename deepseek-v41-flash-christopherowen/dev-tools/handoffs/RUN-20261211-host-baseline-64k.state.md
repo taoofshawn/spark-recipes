@@ -16,7 +16,7 @@ command output of the step that made it.
 | Target kernel | `7.0.0-1019-nvidia-64k` (5 pkgs @ `7.0.0-1019.19~24.04.2`), fallback `7.0.0-1019-nvidia` retained |
 | Target driver | `580.178.04` (nodes started on `580.173.02`) |
 | Target OTA | DGX OS meta `26.09.2` uniform (D1: not `26.09.3` unless 26.09.2 uninstallable — record deviation) |
-| Deviations so far | none |
+| Deviations | several, all recorded in the phase log below — E/F blocked by Secure Boot (owner decision: wait for KVM devices); driver 178.04 sourced from Launchpad (live pockets superseded it); fwupd needed a udisks2 unmask/mask dance; A3 hold-ordering bug fixed; fallback needs its own NVIDIA modules package; /swap.img header anomaly + repair; 6d24 rebooted while serving (post-run incident, recovered) |
 
 ## Node table (final, 2026-12-11 — PARKED state)
 

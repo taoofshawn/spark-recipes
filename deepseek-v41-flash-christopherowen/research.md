@@ -1554,3 +1554,37 @@ step's raw output), `dev-tools/vendor/appliers/site-values.py` (env-driven shape
 `site/FROM-ZERO.md`, `README.md`, `upstream/VENDORED-AT.md`, `AGENTS.md`, `upstream/host/kernel-memory/`
 (closure gap), bench receipts `upstream/results/private/bench/20261211T{134306Z,135458Z}/`;
 dev HEAD `8388b3f` at the time of writing.
+#### 2026-12-12 — latch cleared by AC walk; `tp4-ring` QUALIFIED BENCH (receipt `20261212T041511Z`)
+
+The §5.2 escalation cleared exactly as documented: a brief AC interruption per node (~22:37, all
+four power-cycled within 10 s) restored **1969–1989 MHz / 40–43 W under load** on every node
+(P8 idle 208–253 MHz is normal). Lane restarted on the qualified shape: API ready **+73.2 s**;
+`doctor --live`: **configuration OK** (no clock error, no kernel/saver findings, no nodes differ);
+transport **0 warnings**; KV **16,126,901 tokens / 15.38×** (16.5 GiB, 32 seqs); `:8000`/`:4000`
+200; preflight green, `CONTRACT_DIGEST` unchanged; boot-log reserved **3.94 GiB** on all four
+(`kho=off` — the 15.33 GiB hazard never appeared); serving-idle `free -g` available 15–17 GiB.
+
+**Qualifying bench** (`--full --prefill-sizes 32768…1048576`, ≥30 min warm, 2 h28 m incl. no-fan
+cooling waits; NVIDIA's curve — F4 caveat):
+
+| point | 4 KiB history (11-22, 16 seqs) | **tp4-ring 64k (12-12, 32 seqs)** | Δ |
+|---|---|---|---|
+| quality | 5/5 | **5/5** | — |
+| prose-c1 | 76.0 | **81.4** | +7.1 % |
+| prose-c2 / c4 / c8 | 129.3 / 236.6 / 372.5 | **150.5 / 271.1 / 442.2** | +16 / +15 / +19 % |
+| prose-c16 | 559.0 | **666.1** | +19.2 % |
+| prose-c32 | — (16 seqs max) | **753.5** | new |
+| code-c1 / c16 | 97.8 / 726.9 | **101.8 / 760.5** | +4 / +4.6 % |
+| code-c32 | — | **851.1** | new |
+| prefill 32K / 131K / 262K / 524K | — / 7708.5 / — / — | **7989.4 / 8085.2 / 8052.2 / 7921.0** | 131K **+4.9 %** |
+| prefill 1M | — | **7635.3** | first row |
+| admission | — | ok, 0 preemptions | — |
+| min MemAvailable | 22.2 GiB | **12.41–14.91 GiB, swap 0.0** | smaller headroom (16.5 GiB pool + 32 seqs) |
+
+**D7/F2 settled:** upstream's 6,512,700-token reference line was 1025-era two-chunk accounting;
+1209's engine reads **16,126,901 (15.38×)** on this shape — 2.5× the reference, materially HIGHER,
+so the `copy_drafts_max_drafts` question is closed (upstream's `31` inherited verbatim).
+
+**F1 stays open** (delete `tp4-ring-4k` only after a settled healthy period — one boot is not that).
+**F3:** the 1209 validation-window gates are now green on `dev`; promotion (flip-back to `main` +
+PR) is the owner's move per AGENTS.md.

@@ -1599,3 +1599,15 @@ Checked `christopherowen/dgx-spark-fan-control` for d07 support (the EC-gate ref
 - main (6de7583, Dec 2) ships the probe-failure logging and platform match, not d07 support. No release since 0.1.5.
 
 **Conclusion: the fan floor is unavailable on this EC firmware today, by firmware design** — the d07 EC took over fan management itself (the BIOS maps levels to 975 + 33.75 × level RPM targets; owners report the same on the forums), and the driver's floor-write interface is not answered. A bind-only driver adds telemetry without the floor's function. **`host.fan_control: false` is therefore not a waiting state — it is the correct state for this EC revision.** Practical consequences: (a) all benches run on NVIDIA's curve — internally comparable with each other, not with fan-curve references (F4 durable); (b) thermals are fine regardless — qualifying bench peaked at GPU 64 °C / board 67.8 °C, 30 °C under limit. **Watch:** issue #6 / PRs #5, #4 for a working write path, and any NVIDIA EC firmware that restores it. Re-test only then; do not patch the refusal out (EC-mailbox writes over an out-of-spec interface are the latch-investigation territory).
+
+#### 2026-12-12 — H1/H2/H3 boot-survival verification (the top standing risk, retired)
+
+The migration's ~10 reboots per node (kernel swaps, capsule flashes, full AC power cycles) were
+the first real test of the `ansible-sparks` thermal/scheduling settings. All three survived on all
+four nodes: `cpu-clocks.service` active with the P-core cap at 3.0 GHz; `nvidia-gpu-clocks.service`
+applied `-lgc 250,2000` at boot (journal `22:37:38`, SUCCESS) and matmul probes read ≤2000 MHz;
+`iommu.passthrough=1` on every cmdline. H2 readback caveat: `nvidia-smi
+--query-gpu=clocks.max.sm` reports the hardware 3003 MHz even with the lock applied and re-applied
+by root on driver 580.178.04 — verify the lock via the journal plus a load probe, not `max.sm`.
+README's stale "top standing risk" paragraph replaced with this evidence. They remain outside
+version control (reimage still loses them silently).

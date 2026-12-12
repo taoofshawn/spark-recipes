@@ -451,3 +451,19 @@ back, or the load probe (1980+ MHz under matmul = healthy).
 **After the AC walk, the resume is exactly H4 onward:** `bin/start.sh` (tp4-ring @ d038695,
 `site agrees`, no unqualified flag) → KV line (expect ≈16.5 GiB / 32 seqs; boot line printed
 16,126,901 tokens / 15.38× on the latched boot — recheck after power cycle) → doctor → bench.
+
+### RUN COMPLETE (2026-12-12, ~06:20Z) — `tp4-ring` serving on the qualified host
+
+The AC power walk cleared the latch on all four (1969–1989 MHz under load). Lane restarted on
+`tp4-ring` @ `d038695`: API +73.2 s, doctor configuration OK (no clock/kernel/saver findings),
+KV 16,126,901 / 15.38×, 0 transport warnings, `:8000`+`:4000` 200, preflight green, digest
+unchanged, reserved 3.94 GiB on all four. Qualifying bench receipt `20261212T041511Z` (research.md
+has the full comparison table): quality 5/5; decode at-or-above the 4 KiB history at every shared
+point (prose +7–19 %); 32-seq points new (prose-c32 753.5, code-c32 851.1); prefill 131K 8085.2
+(+4.9 %), 1M 7635.3; admission ok/0 preemptions; min MemAvailable 12.4–14.9 GiB, swap 0.
+
+**Open items:** F1 (delete tp4-ring-4k after a settled healthy period — one boot is not enough);
+F3 (owner promotes: flip-back to main + rebase-merge PR — the validation gates are green);
+`fan_control` stays false (EC-refused on all four — driver's firmware gate, not signing; F4
+caveat applies to all bench comparisons vs fan-curve references); nv-monitor still enabled
+(stopped during installs; it re-grabbed UVM only at install time — harmless at runtime).

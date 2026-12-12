@@ -1588,3 +1588,14 @@ so the `copy_drafts_max_drafts` question is closed (upstream's `31` inherited ve
 **F1 stays open** (delete `tp4-ring-4k` only after a settled healthy period — one boot is not that).
 **F3:** the 1209 validation-window gates are now green on `dev`; promotion (flip-back to `main` +
 PR) is the owner's move per AGENTS.md.
+
+#### 2026-12-12 — upstream check: no working fan-floor driver exists for EC 0x03000d07 yet
+
+Checked `christopherowen/dgx-spark-fan-control` for d07 support (the EC-gate refusal recorded above):
+
+- **Issue [#6](https://github.com/christopherowen/dgx-spark-fan-control/issues/6)** (open, 0 comments): our exact failure — probe `-EBADMSG`/`-EIO` on EC `0x03000d07`, driver validated against EC 3.5.8. Maintainer has not engaged.
+- **PR [#5](https://github.com/christopherowen/dgx-spark-fan-control/pull/5)** `fix/ec-firmware-0x03000d07` (open, +186/−29, conflicts with main): accepts both observed capability profiles (d07 reports a symmetric **975–4350 RPM** range; the driver pinned 1260–9000/1890–13500). An independent user (stefanomaxenti, 2026-12-08) tested its head on P4242/0x03000d07/7.0.0-1025: **probe binds, telemetry works — but floor WRITES fail** (`set-state 1` → EREMOTEIO, then −121 until reboot). *"Floor writes appear unsupported on this firmware."*
+- **PR [#4](https://github.com/christopherowen/dgx-spark-fan-control/pull/4)** (open, transport-discovery rework) does not change the write path.
+- main (6de7583, Dec 2) ships the probe-failure logging and platform match, not d07 support. No release since 0.1.5.
+
+**Conclusion: the fan floor is unavailable on this EC firmware today, by firmware design** — the d07 EC took over fan management itself (the BIOS maps levels to 975 + 33.75 × level RPM targets; owners report the same on the forums), and the driver's floor-write interface is not answered. A bind-only driver adds telemetry without the floor's function. **`host.fan_control: false` is therefore not a waiting state — it is the correct state for this EC revision.** Practical consequences: (a) all benches run on NVIDIA's curve — internally comparable with each other, not with fan-curve references (F4 durable); (b) thermals are fine regardless — qualifying bench peaked at GPU 64 °C / board 67.8 °C, 30 °C under limit. **Watch:** issue #6 / PRs #5, #4 for a working write path, and any NVIDIA EC firmware that restores it. Re-test only then; do not patch the refusal out (EC-mailbox writes over an out-of-spec interface are the latch-investigation territory).

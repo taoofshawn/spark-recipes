@@ -32,7 +32,7 @@ set -euo pipefail
 #         could not be read at all. A FAIL is NEVER auto-applied: an unreadable node must not
 #         be "fixed" with a disruptive command.
 #
-# The six phases, all idempotent:
+# The five phases, all idempotent:
 #   1 packages    rdma-core / ibverbs-utils, docker GPU support, /dev/infiniband, the pinned
 #                 kernel and `apt-mark hold` on the version-locked packages that are actually
 #                 installed (scripts/node/bootstrap/versions.env)

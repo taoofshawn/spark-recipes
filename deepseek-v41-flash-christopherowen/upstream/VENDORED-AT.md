@@ -3,16 +3,17 @@
 - **upstream:** `github.com/christopherowen/spark-ds41f` (Apache-2.0)
 - **pin:** tag **`spark-ds41f-1209`** (annotated, 2026-12-09) → commit
   `dd8841721b1d2f1eab130fed662d130ac3878d9c`
-- **vendored:** 2026-12-09, closure-only (**1,087** files from the 1209 closure and the trees the
-  build reads; the site layer edits 5 of them and adds 2, so 1,082 are byte-identical to the pin
-  and **1,090 tracked files** carry this record).
+- **vendored:** 2026-12-09, closure-only, plus the `host/kernel-memory/` recovery on 2026-12-11
+  (**1,090** files from the 1209 closure and the trees the build reads; the site layer edits 6 of
+  them and adds 2, so 1,084 are byte-identical to the pin and **1,093 tracked files** carry this
+  record).
   `.git` stripped; this tree is a subdirectory of `spark-recipes`, so `deployment.repository` is
   *this* repo and `deployment.path` is
   `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.
 - **layout:** vendored in-repo (this subdirectory), not a fork and not a standalone checkout. A
   fork would have to be updated and reconciled for every upstream change; a standalone checkout
-  at the repo root would change what every node pulls. In-repo costs only the five site patches
-  below. Tooling: `../dev-tools/vendor/` — the closure-only extraction and the site appliers.
+  at the repo root would change what every node pulls. In-repo costs only the site edits below.
+  Tooling: `../dev-tools/vendor/` — the closure-only extraction and the site appliers.
 - **supersedes:** the 1126 vendor (2026-12-02) and, before it, the 1120 adoption.
 
 ## What changed at this pin, in one paragraph
@@ -52,7 +53,7 @@ the other 87 `manifests/suites` histories, `manifests/baselines`/`benchmarks` (r
 Nothing in build, doctor, cluster or start reads them; `manifests/sources` is complete, so
 `doctor`'s source-manifest check and `build prepare --lock` are unaffected.
 
-## The five site patches (re-apply after every re-vendor)
+## The site edits (re-apply after every re-vendor)
 
 Each one exists because this checkout is **not** the repository root, and upstream's tooling
 assumed it was. Scripts: `../dev-tools/vendor/appliers/` (tracked); the closure-only extraction
@@ -63,8 +64,8 @@ they run against is `../dev-tools/vendor/closure/` — see `../dev-tools/vendor/
 | O1 | `config/nodes-ring4.json` (**new**, committed) | our ring map, 2-PF subset | the map cannot be named `*.local.json` (upstream's secret scan fails a *tracked* one at 1209 exactly as at 1126) and cannot be `config/nodes.json` (the three-node default that `cluster sync` rewrites) |
 | O2 | `spark_ds41f/config.py` | `git status --porcelain --untracked-files=all -- .` and `git ls-files -z -- .` | the repo-wide checks see every other recipe → "deployment requires a clean local repository" forever |
 | O3 | `spark_ds41f/cluster.py` | `profile_committed()` resolves `config/*.json` under the checkout's own path (via `git rev-parse --show-toplevel`) | git resolves `REV:config/x.json` from the top level → always False → the first `cluster sync` aborts "the deployed commit does not carry it" |
-| O4 | `config/site.json` (**new**, `git add -f`) | `{"shape": "tp4-ring-4k"}` | ignored by upstream's `.gitignore`; without it every node falls back to the recipe's `default_shape` |
-| O5 | `packages/spark_ds41/spark_ds41/scheduler/mixin.py` + `packages/spark_ds41/tests/v1/worker/test_blast_radius.py` | carry upstream **PR #1389** verbatim: the quarantine stores a `RequestError(code="numerical_corruption", …, retryable=True)` instead of a bare `str`, plus the PR's msgpack round-trip test | a request flagged `SinkOutcome.CORRUPTED` is the one case that kills the APIServer: `grammar_compile_error_reqs` is typed as `RequestError`, so msgspec rejects the string, `AsyncLLM.output_handler` dies and rank 0 exits — every in-flight request fails and the cluster is down until restart (#1388). Re-apply = re-apply PR #1389 (unmerged) until a tag carries it |
+| O4 | `config/site.json` (**new**, `git add -f`) | `{"shape": "tp4-ring"}` | ignored by upstream's `.gitignore`; without it every node falls back to the recipe's `default_shape` |
+| O5 | `packages/spark_ds41/spark_ds41/scheduler/mixin.py` + `packages/spark_ds41/tests/v1/worker/test_blast_radius.py`, and `upstreams.lock.json` carrying the patched tree digest | carry upstream **PR #1389** verbatim: the quarantine stores a `RequestError(code="numerical_corruption", …, retryable=True)` instead of a bare `str`, plus the PR's msgpack round-trip test; `sources.spark_ds41.expected_tree` moves to the patched tree | a request flagged `SinkOutcome.CORRUPTED` is the one case that kills the APIServer: `grammar_compile_error_reqs` is typed as `RequestError`, so msgspec rejects the string, `AsyncLLM.output_handler` dies and rank 0 exits — every in-flight request fails and the cluster is down until restart (#1388). Re-apply = re-apply PR #1389 (unmerged) until a tag carries it |
 
 `config/cluster.json` is also rewritten for this site. It is a **site file**, not a patch: the
 release lock lives in `releases/spark-ds41f-1209/cluster.json` and is untouched. The per-setting
@@ -77,10 +78,11 @@ table with a verdict for each difference is in the recipe's `README.md`;
 `tp4-ring-4k` — is built **only when `RECIPE_SHAPE` names it**, and is re-pointed at upstream's
 retained 4 KiB fallback kernel `7.0.0-1019-nvidia` (the 6.17.0-1032-nvidia pin retired:
 the "7.x breaks ring NCCL" reason was the KHO root cause, fixed by `kho=off`, which the
-DGX OS 26.09.2 OTA supplies via `nvidia-spark-grub-kho`). While the MOK enrollment for the
-memory-saver/fan-control signing key is pending, the served tree is reproduced with
-**`RECIPE_DEPLOY_BRANCH=dev RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30`**; after the
-enrollment, `RECIPE_DEPLOY_BRANCH` alone (plus the flip-back to `main` before promotion).
+DGX OS 26.09.2 OTA supplies via `nvidia-spark-grub-kho`). The MOK enrollment completed on all
+four nodes on 2026-12-11/12 and the lane serves the default `tp4-ring`; the rollback tree is
+reproduced only with **`RECIPE_DEPLOY_BRANCH=dev RECIPE_SHAPE=tp4-ring-4k
+RECIPE_COPY_DRAFTS=30`**. During the validation window the served tree is
+**`RECIPE_DEPLOY_BRANCH=dev`** alone; the flip-back to `main` precedes promotion.
 The vendored closure also gained `host/kernel-memory/` at this point — `scripts/configure-swap`
 installs its unit at serve time and the extraction had missed it (blob-SHA-verified against the
 pin). Site host tooling renamed the same day: `site/fabric/scripts/node/host/`
@@ -102,11 +104,12 @@ input: it appears in no rendered launch, so flipping it changes only which commi
 **The KV-padding override — `shapes.tp4-ring-4k.speculative.copy_drafts_max_drafts: 30`.** Upstream's
 `tp4-ring` carries `31`, which sizes the compressor-state ring to 64 rows and pads every KV block
 (issue #1391): the same 10.5 GiB pool held 10,394,503 tokens (9.91×) at `31` and 12,032,860
-(11.48×) at `30`, with c8 decode 22–27 % faster (measured 2026-12-10, `README.md` divergence row
-18). It is a **site-shape** override: the base `tp4-ring` keeps upstream's value, so upstream's
-qualified 64 KiB shape is untouched. The applier emits it only when `RECIPE_COPY_DRAFTS` is set, so
-reproduce this tree with **`RECIPE_DEPLOY_BRANCH=dev RECIPE_COPY_DRAFTS=30`** while the validation
-window is open (and `RECIPE_COPY_DRAFTS=30` alone after the flip-back).
+(11.48×) at `30`; the decode magnitude is not established (README divergence row 18). It is a
+**rollback-shape** override: the base `tp4-ring` keeps upstream's value and reads 16,126,901
+tokens (15.38×), so the qualified 64 KiB shape is untouched. The applier emits it only when
+`RECIPE_COPY_DRAFTS` is set **and** `RECIPE_SHAPE` names a non-default shape; the served tree is
+reproduced with `RECIPE_DEPLOY_BRANCH=dev` alone, the rollback with
+`RECIPE_DEPLOY_BRANCH=dev RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30`.
 
 **1209 also brings a first-class site layer** — `config/site.json` may now carry `set{}` with
 `distributed.master_addr`, `host.home`, `host.fan_control`, `deployment.{path,repository,branch}`
@@ -138,11 +141,12 @@ print("CR-bearing text files:", len(bad)); bad and print("\n".join(bad))
 PY
 
 # 2. only the intended files differ from the pin (a bare clone at the tag as <upstream.git>)
-#    expect exactly 5 modified (config/cluster.json, spark_ds41f/{config,cluster}.py, and the two
-#    O5 files packages/spark_ds41/spark_ds41/scheduler/mixin.py plus
+#    expect exactly 6 modified (config/cluster.json, upstreams.lock.json,
+#    spark_ds41f/{config,cluster}.py, and the two O5 files
+#    packages/spark_ds41/spark_ds41/scheduler/mixin.py plus
 #    packages/spark_ds41/tests/v1/worker/test_blast_radius.py),
-#    2 added (config/nodes-ring4.json, config/site.json) and this file;
-#    1,082 of the 1,089 pin files byte-identical.
+#    3 added (config/nodes-ring4.json, config/site.json, this file);
+#    1,084 of the 1,090 pin files byte-identical.
 
 # 3. it still works — on a node, or in WSL from a stand-in repo (the CLI imports fcntl):
 python3 bin/spark doctor                    # configuration OK
@@ -172,10 +176,10 @@ re-vendoring, check both: the CR scan in step 1 above, and the `100755` count in
 
 ## Upstream drift
 
-Rechecked **2026-12-10 21:30 ET**: `main` is **18 commits past the pin** (tip `bbabdbbe`), all of it
-documentation and experiment records — **no `config/`, `upstreams.lock.json`, `releases/`,
+Rechecked **2026-12-12**: `main` is **22 commits past the pin** (tip `2ac5ddb7`), all of it
+documentation, site and experiment records — **no `config/`, `upstreams.lock.json`, `releases/`,
 `docker/`, `requirements/` or `packages/` change**, so nothing to re-pin and no shipping-tree fix to
-adopt. Eleven of those commits are one investigation:
+adopt. Thirteen of those commits are one investigation:
 `experiments/2026-12-10-ripal-{copy-drafts,cold-jit,c4-verification}`.
 
 What those records establish, and why it matters to this lane:
@@ -200,7 +204,7 @@ What those records establish, and why it matters to this lane:
 
 | issue | one line |
 |---|---|
-| [#1391](https://github.com/christopherowen/spark-ds41f/issues/1391) | `copy_drafts_max_drafts: 31` pads every KV block 227,840 → 262,144 B: 13.8 % less KV in the same pool. Hits us by inheritance; our shape overrides to `30` and measures 12,032,860 tokens. |
+| [#1391](https://github.com/christopherowen/spark-ds41f/issues/1391) | `copy_drafts_max_drafts: 31` pads every KV block 227,840 → 262,144 B: 13.8 % less KV in the same pool. Hits the 4 KiB shape by inheritance; the `tp4-ring-4k` rollback overrides to `30` and measures 12,032,860 tokens. The served `tp4-ring` keeps `31` and reads 16,126,901 tokens (15.38×). |
 | [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388), [#1389](https://github.com/christopherowen/spark-ds41f/issues/1389), [#1392](https://github.com/christopherowen/spark-ds41f/issues/1392), [#1394](https://github.com/christopherowen/spark-ds41f/issues/1394) | The `SinkOutcome.CORRUPTED` quarantine path kills the APIServer instead of isolating the request; confirmed on the released tag by several sites and by upstream's own RIPAL lab. Fixes proposed as PRs #1389/#1392 (**unmerged**); #1394 is a second crash in the same path when `prompt_logprobs` is on. |
 | [#1395](https://github.com/christopherowen/spark-ds41f/issues/1395) | The TileLang **process-based** prepare path fails on native MoE kernels (`bits == 8 (32 vs. 8)`) and is caught into the threaded path — exactly the cold-boot warning this lane recorded as a designed fallback. Upstream bug, not ours. |
 | [#1393](https://github.com/christopherowen/spark-ds41f/issues/1393) | Dropping `expandable_segments` on 1209's 4 KiB shape engages the contiguous pool; another site measures ~2.2 GiB/rank of allocator slack, no speed difference. Our engine reads `torch_allocator_slack=1.24 GiB` with 22.3 GiB free — a candidate A/B, not adopted. |

@@ -9,8 +9,8 @@
 #   <fabric>/cluster.env                 topology, ring peers, NCCL SHAs, pins, digest
 #   <fabric>/$NETPLAN_DIR_REL/<node>/    the committed rendered expectation (two files/node)
 #   <fabric>/check_switchless_nccl.py    the NCCL artifact identity check
-# Nothing here reads a sibling recipe directory. This script is byte-identical in every
-# recipe; the two path keys in cluster.env are what differ.
+# Nothing here reads a sibling recipe directory. The fabric/host checks below are the shared
+# switchless contract (CONTRACT_DIGEST); checks marked "lane-specific" are this recipe's own.
 #
 # Checks, per node (SSH, read-only):
 #   1. the committed netplan == what the generator renders from cluster.env
@@ -18,6 +18,8 @@
 #   3. every fabric interface UP with its expected address
 #   4. the ping mesh across the ring's links, both PCIe views where addressed
 #   5. NCCL staging: the SHA(s) this recipe loads, verified as AArch64 ELF artifacts
+#   5b. clock sync: chrony, no systemd-timesyncd, no bare rtcsync — lane-specific, WARN only
+#   5c. IOMMU passthrough (H3): cmdline + CX7 identity — lane-specific, WARN only
 #   6. kernel + driver match the pins; version-locked packages are held
 #   7. docker reachable, rdma-core present, /dev/infiniband populated
 #   8. CONTRACT_DIGEST printed (must be identical in every switchless recipe)
@@ -216,6 +218,42 @@ for alias in "${ALIASES[@]}"; do
       warn "$alias: $rel SHA DIFFERS from the pin (got ${got:0:8}…, want ${want:0:8}…) — expected after a rebuild; if you accepted it, update NCCL_4PF_SHA256 in every recipe's facts"
     fi
   done
+
+  # --- 5b. clock sync: chrony, not systemd-timesyncd, no bare rtcsync (lane-specific) --
+  # Report-only. `systemd-timesyncd`'s RTC write latched the GPU clock on EC 0x03000d07; the
+  # policy is this repo's (`configure-time-sync`), not the shared fabric contract.
+  # Anchor on a real directive: the stock chrony.conf ships `# rtcsync` commented out.
+  cs=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "systemctl is-active chrony 2>/dev/null; \
+     systemctl is-active systemd-timesyncd 2>/dev/null; \
+     systemctl is-enabled systemd-timesyncd 2>/dev/null || true; \
+     grep -lE '^[[:space:]]*rtcsync([[:space:]]|\$)' /etc/chrony/chrony.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.conf 2>/dev/null | wc -l" \
+    2>/dev/null | paste -sd' ' -)
+  read -r cstate tsact tsen crtc <<<"${cs:-unknown unknown unknown 0}"
+  if [ "$cstate" != active ]; then
+    warn "$alias: chrony is '${cstate}' — clock not synced (configure-time-sync)"
+  elif [ "$tsact" = active ] || [ "$tsen" = enabled ] || [ "$tsen" = enabled-runtime ]; then
+    warn "$alias: systemd-timesyncd is ${tsact}/${tsen} — its RTC write is the known EC clock-latch trigger; remove it (configure-time-sync)"
+  elif [ "${crtc:-0}" -gt 0 ]; then
+    warn "$alias: bare rtcsync is configured — the RTC write is the known EC clock-latch trigger; remove it"
+  else
+    log "$alias: chrony active, systemd-timesyncd absent/disabled, no bare rtcsync OK"
+  fi
+
+  # --- 5c. IOMMU passthrough (H3): cmdline + CX7 identity (lane-specific) -------------
+  # Report-only: H3 is a perf knob, not a serving precondition. The GRUB drop-in is this
+  # repo's (`site/fabric/scripts/node/etc/default/grub.d/zz-tp4-perf.cfg`); a reimage or OTA
+  # can drop it silently. `tp4-iommu.sh --status` remains the authoritative check.
+  io_devs=$(printf '%s' "${NCCL_IB_HCA:-rocep1s0f0,rocep1s0f1}" | tr ',' ' ')
+  iommu_tokens=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "tr ' ' '\n' < /proc/cmdline | grep -cx 'iommu.passthrough=1'" 2>/dev/null)
+  iommu_type=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "for d in $io_devs; do cat /sys/class/infiniband/\$d/device/iommu_group/type 2>/dev/null || echo missing; done | sort -u | paste -sd, -" 2>/dev/null)
+  if [ "${iommu_tokens:-0}" -lt 1 ] || [ "$iommu_type" != identity ]; then
+    warn "$alias: H3 iommu passthrough incomplete (cmdline tokens ${iommu_tokens:-0}, CX7 type '${iommu_type:-unknown}') — re-run tp4-iommu.sh --apply and reboot"
+  else
+    log "$alias: H3 iommu passthrough OK (cmdline + CX7 identity)"
+  fi
 
   # --- 6. host baseline: kernel, page size, kho, driver, saver, swap -----------------
   if [ "${PREFLIGHT_SKIP_HOST_PINS:-0}" = 1 ]; then

@@ -1283,10 +1283,10 @@ the decisions — or in this file.
 
 | item | state | consequence |
 |---|---|---|
-| **`cpu-clocks.service` has never survived a reboot** | installed 2026-11-27, applied live; uptime is 4 weeks 1 day at 2026-12-06, so no boot has tested it. `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or post-boot check exists** | after any reboot or DGX OS OTA the P-core cap and `auto_select=0` may silently revert, and nothing reports it. Verify with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
-| `cpu-clocks.service` has no source of truth in this repo | node-local file; the playbook lives in `ansible-sparks` | a reimaged node loses the cap entirely |
+| **`cpu-clocks.service` boot survival** | installed 2026-11-27; the 2026-12-11/12 migration rebooted every node ~10 times, and all four come back with `performance` / 3000000 kHz / `auto_select=0` and `ExecMainStatus=0` (verified 2026-12-12). `WantedBy=multi-user.target`, `RemainAfterExit=yes`, `After=nv-cpu-governor.service`, and **no timer or CPU-cap post-boot check exists in this repo** | re-applies each boot, but nothing here reports it: the `ansible-sparks` play's `cpu-clocks` role asserts the measured cap; the play's `host-baseline` clock-sync line and the preflight 5b WARN cover **chrony/time sync**, a different failure mode. Verify the cap with `cpuinfo_avg_freq` under load, never `scaling_cur_freq` |
+| `cpu-clocks.service` source of truth | unit file and playbook live in `ansible-sparks` (`roles/cpu-clocks/templates/`, `roles/nvidia-gpu/templates/`); installed on all four | a reimage restores both with one playbook run (H1/H2 do not depend on the Wi-Fi flag); the management link needs the separate per-node `-e wifi_provision=true` step — see `FROM-ZERO.md` §1 steps 0–1b |
 | GPU lock changed `-lgc 250,2100` → `250,2000` | live on all four, undocumented in this repo | every number since 2026-11-28 is at ~1976 MHz, not ~2073; the pre-cap `2026-11-22` receipt is reference-only |
-| 64 KiB kernel + memory-saver | **hosts migrated 2026-12-11** (kernel pair installed, `kho=off`, driver 580.178.04, swap/policy); the saver and fan module cannot load until the owner enrols the staged MOK key at a console, so the lane is **parked on the 4 KiB fallback + `tp4-ring-4k`** | after the enrollment: `install-fan-control` → `install-memory-saver` → GRUB to the 64 KiB entry → `RECIPE_SHAPE` unset → `SHAPE="tp4-ring"`, `SHAPE_UNQUALIFIED=0` → bench. See the 2026-12-11 entry |
+| 64 KiB kernel + memory-saver | **complete on all four, 2026-12-11/12**: kernel pair installed, `kho=off`, driver 580.178.04, swap/policy, MOK enrolled, saver `0.4.1` loaded (packing `Y`); the lane serves `tp4-ring` and the 2026-12-12 receipt reads 16,126,901 tokens (15.38×) | fan control stays off (EC `0x03000d07` refuses floor writes); open items F1 (delete the `tp4-ring-4k` rollback after a soak) and F3 (promotion). See the 2026-12-11/12 entries |
 | 8 other `doctor --live` WARNs | NVMe APST, NVMe coalescing, wifi-off, desktop services, DRM modeset, UEFI order ×2, fragmentation | all pre-existing and deliberate; do not `nmcli radio wifi off` (the mgmt network **is** `wlP9s9`) |
 
 ### Open upstream faults that can kill the engine
@@ -1466,7 +1466,7 @@ receipts live there) moved all four nodes onto the kernel pair upstream qualifie
 |---|---|---|
 | DGX OS OTA meta | 26.04.1 (×2) / 26.09.2 (×2) | **26.09.2 uniform, held**, full-upgrade applied (415–472 pkgs/node, 0 removals) |
 | BIOS / EC / SoC / PD | 0ACUM018 ×2 / 0ACUM027 ×2, EC `0x03000508`, SoC `0x02009b0b`, PD `0x00000516` | **`5.36_0ACUM028` / `0x03000d07` / `0x02009e0f` / `0x00000519` uniform** (fwupd capsules; udisks2 had to be unmasked for staging) |
-| CX7 NIC firmware | 28.45.4028 | 28.50.1002 on 0f0b/6d24/6d14; **6d90 still 28.45.4028** (WARN-only in preflight; fabric out of scope) |
+| CX7 NIC firmware | 28.45.4028 | **28.50.1002 on all four** (6d90 caught up after the 2026-12-11 record; verified 2026-12-12) |
 | kernel | `6.17.0-1032-nvidia` (4 KiB), pinned + held | **`7.0.0-1019-nvidia-64k` installed + GRUB-pinned** (5 pkgs @ `7.0.0-1019.19~24.04.2`, modules pkg `+2` resync), retained fallback `7.0.0-1019-nvidia` (4 KiB) installed, 23 holds |
 | driver | 580.173.02 | **`580.178.04`** — exact Canonical build `580.178.04-0ubuntu0.24.04.1` (13 arm64 debs from Launchpad prerelease-drivers builds 33482155/33482154: the live pockets superseded it with 580.196.07 and the archive's `+2` modules package strictly bounds `nvidia-kernel-common-580 == 580.178.04`; the CUDA repo's `-1ubuntu1` build fails that bound) |
 | time sync | systemd-timesyncd (arms the kernel's RTC write — the EC latch cause) | **chrony without `rtcsync`** (`configure-time-sync`, all four) |
@@ -1606,8 +1606,34 @@ The migration's ~10 reboots per node (kernel swaps, capsule flashes, full AC pow
 the first real test of the `ansible-sparks` thermal/scheduling settings. All three survived on all
 four nodes: `cpu-clocks.service` active with the P-core cap at 3.0 GHz; `nvidia-gpu-clocks.service`
 applied `-lgc 250,2000` at boot (journal `22:37:38`, SUCCESS) and matmul probes read ≤2000 MHz;
-`iommu.passthrough=1` on every cmdline. H2 readback caveat: `nvidia-smi
+`iommu.passthrough=1` on every cmdline and all four CX7 PFs report `identity`. H2 readback caveat: `nvidia-smi
 --query-gpu=clocks.max.sm` reports the hardware 3003 MHz even with the lock applied and re-applied
 by root on driver 580.178.04 — verify the lock via the journal plus a load probe, not `max.sm`.
-README's stale "top standing risk" paragraph replaced with this evidence. They remain outside
-version control (reimage still loses them silently).
+README's stale "top standing risk" paragraph replaced with this evidence. H1/H2 are versioned in
+`ansible-sparks` and restored by its play; H3 is this repo's `zz-tp4-perf.cfg`/`tp4-iommu.sh`.
+`site/fabric/preflight.sh` 5b/5c now warns if the time-sync or IOMMU state drifts; `tp4-iommu.sh
+--status` remains the authoritative H3 check. A reimage still needs the explicit play and
+host-script steps in `FROM-ZERO.md` §1–§2.
+
+#### 2026-12-13 — recipe README rewritten to the served state (the review's documentation gate)
+
+The README now describes the lane as it runs and nothing else. Removed: the "parked on the 4 KiB
+fallback" framing, the divergence rows that no longer differ (`host.home`, `NCCL_IB_GID_INDEX`, the
+allocator override, the sparknet idle-parking knobs, the container cpuset, `NCCL_LL128_BUFFSIZE`),
+the retired S1 patch, the 1209 release changelog with its issue table, "Three earlier claims that
+were wrong", and the 2026-12-06 branch-reorg narrative (its live outcomes are already the R1–R4
+rows and the branch paragraph under *Starting and stopping*). Added: a contents table with working
+anchors, an *Upstream status* section carrying only the three open upstream faults that change how
+the lane is operated (#1036, #1356/#1394, #1388/#1389/#1392), and a two-column layout for the
+divergence tables — the four-column form (with a verdict column whose every row said "Keep")
+overflowed GitHub's content width. *Troubleshooting* replaces "Things that bite".
+
+Counts re-derived from the pin by blob hash, not by prose: the bare clone at
+`.research/ds41f-1209/upstream.git` at `dd884172` against `git ls-files -s`. Result **1,093 tracked
+files, 1,090 from the pin, 1,084 byte-identical, 6 edited, 3 added** — the sixth edited file is
+`upstreams.lock.json`, which O5 re-derives for the patched `spark_ds41` tree and which both the old
+README and `VENDORED-AT.md` had left out of their counts. `config/cluster.json` differs from the
+release's own profile (`releases/spark-ds41f-1209/cluster.json`) in **36 leaf values**: 13 changed,
+13 added (the `tp4-ring-4k` block plus `host.fan_control`), 10 removed (the `glp` block plus
+`upstreams_config`). This supersedes the "32 leaf values" figure.
+

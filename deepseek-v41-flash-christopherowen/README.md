@@ -1,8 +1,8 @@
 # deepseek-v41-flash-christopherowen — operations README
 
-This recipe serves **DeepSeek-V4.1-Flash, 1017 release**
-([`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017),
-pinned at snapshot `1bae0e10`, MIT licence) on this cluster's **four-node switchless ring**, using
+This recipe serves **DeepSeek-V4.1-Flash, 1214 release**
+([`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214),
+pinned at snapshot `8108c1f4`, MIT licence) on this cluster's **four-node switchless ring**, using
 [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f): vLLM across four
 GPUs (tensor-parallel size 4), sparknet's one-shot ring collectives for inter-node traffic, and
 the TileLang kernel family. The weights are stock — nothing is quantised, merged or otherwise
@@ -37,10 +37,10 @@ container stays on purpose (owner decision, 2026-12-06): clients keep calling th
 
 | | |
 |---|---|
-| upstream pin | **`spark-ds41f-1209`** → commit `dd884172` (details in `upstream/VENDORED-AT.md`) |
-| vendored tree | `upstream/` — 1,093 tracked files: 1,090 from the pin (1,084 byte-identical, 6 site-edited), 3 site-added |
-| image | **`spark-ds41f:1209-o5`**, built locally on a node with `upstream/bin/spark build image` (not pulled from a registry); six source-tree labels, and `spark_ds41.tree` is the O5-patched tree. The release's own `spark-ds41f:1209` stays on every node as the rollback |
-| shape | `tp4-ring` — 1M-token context, 32 concurrent requests, 16,384-token batches, 16.5 GiB KV cache per rank (16,126,901 tokens / 15.38× measured) |
+| upstream pin | **`spark-ds41f-1214`** → commit `585cf27c` (details in `upstream/VENDORED-AT.md`) |
+| vendored tree | `upstream/` — 1,112 tracked files: 1,109 from the pin (1,106 byte-identical, 3 site-edited), 3 site-added |
+| image | **`spark-ds41f:1214`**, built locally on a node with `upstream/bin/spark build image` (not pulled from a registry); five source-tree labels, all upstream digests. `spark-ds41f:1209-o5` stays on every node as the rollback |
+| shape | `tp4-ring` — 1M-token context, 32 concurrent requests, 16,384-token batches, 16.5 GiB KV cache per rank (16,126,901 tokens / 15.38× was the 1209 receipt; 1214 is unbenched, re-measure) |
 | host | `7.0.0-1019-nvidia-64k` (64 KiB pages), `kho=off`, driver `580.178.04`, memory saver `0.4.1`; `7.0.0-1019-nvidia` (4 KiB) is the retained rollback entry |
 | control | `./bin/start.sh` → `upstream/bin/spark --cluster-config config/cluster.json cluster start` |
 | endpoint, direct | `http://10.69.43.170:8000/v1`, model `deepseek-v41-flash` |
@@ -53,7 +53,7 @@ container stays on purpose (owner decision, 2026-12-06): clients keep calling th
 |---|---|
 | **recipe** / **lane** | This directory. Everything needed to serve one model on this four-node cluster: a pinned copy of upstream's code, a launcher/stopper/guard, the network facts, the host checks and these docs. |
 | **upstream** | `christopherowen/spark-ds41f`, the open-source project this recipe builds on. |
-| **the pin** | The exact upstream release we deploy from: tag `spark-ds41f-1209`, commit `dd884172`. We never track upstream's `main`; moving the pin is a deliberate, tested change called a **re-vendor**. |
+| **the pin** | The exact upstream release we deploy from: tag `spark-ds41f-1214`, commit `585cf27c`. We never track upstream's `main`; moving the pin is a deliberate, tested change called a **re-vendor**. |
 | **vendored tree** | Our copy of that release, checked into this repository under `upstream/`, with this site's layer of changes on top. |
 | **shape** | A named serving profile: context length, how many requests may run at once, batch size, KV-cache size, kernel page size and the flags that follow from them. `tp4-ring` is the one this lane serves; `tp4-ring-4k` is a retained rollback profile. |
 | **site layer** | Everything this site adds to upstream's release: the node map, `config/site.json`, the small edits to upstream's tooling and the one carried upstream fix, all listed under [files this recipe adds or edits](#files-this-recipe-adds-or-edits). |
@@ -95,20 +95,20 @@ a settled period.
 **Scope.** Our tree against upstream at the pin, file by file, and then the values inside
 `config/cluster.json` one setting at a time.
 
-**Result.** Of the 1,093 files tracked under `upstream/`, 1,090 come from the pin: **1,084 are
-byte-identical, six are edited, and three are ours** (`config/nodes-ring4.json`,
+**Result.** Of the 1,112 files tracked under `upstream/`, 1,109 come from the pin: **1,106 are
+byte-identical, three are edited, and three are ours** (`config/nodes-ring4.json`,
 `config/site.json`, and the re-vendor record `VENDORED-AT.md`). Everything the engine runs — the
 vLLM seam patch series, `packages/spark_ds41`, sparknet, TileLang, the scheduler, the CLI, the
-safety guards — is upstream code, apart from the one carried fix in O5. `config/cluster.json`
-differs from the release's own profile in **36 leaf values**, each accounted for in the second
-table below.
+safety guards — is upstream code; at 1214 the last carried fix (O5) is upstream's own, so the site
+edits are only the three tooling/path fixes below. `config/cluster.json` differs from the release's
+own profile in **13 leaf values**, each accounted for in the second table below.
 
 **Re-verifying.** Flatten both files to leaf key/value pairs and diff them:
-`upstream/releases/spark-ds41f-1209/cluster.json` (the release's profile, untouched) against
-`upstream/config/cluster.json`. Same method, same totals: 13 changed, 13 added (the
-`tp4-ring-4k` block and `host.fan_control`) and 10 removed (the `glp` block and
-`upstreams_config`). For the tree itself, compare blob hashes against the pin rather than file
-contents — `git --git-dir=<upstream.git> ls-tree -r <pin>` against
+`upstream/releases/spark-ds41f-1214/cluster.json` (the release's profile, untouched) against
+`upstream/config/cluster.json`. Same method, same totals: 10 changed, 2 added (the
+`tp4-ring-4k` block and `host.fan_control`) and 1 removed (`upstreams_config`; upstream itself no
+longer ships `glp` at 1214). For the tree itself, compare blob hashes against the pin rather than
+file contents — `git --git-dir=<upstream.git> ls-tree -r <pin>` against
 `git ls-files -s -- deepseek-v41-flash-christopherowen/upstream`. That is the comparison the
 counts above come from; it is also how a re-vendor proves it dropped nothing.
 
@@ -122,11 +122,12 @@ under which it retires.
 | O1 | **Added:** `config/nodes-ring4.json` — the node map. Four nodes in a cable ring, each node with one cable to each neighbour, and the two ConnectX-7 ports this lane uses (one per neighbour). | Upstream has no map we can use. It refuses to commit any file ending `.local.json` (its secret scan treats that suffix as a possible credential file) and reserves `config/nodes.json` for the three-node triangle, rewriting that file during `cluster sync`. Ours also records the port selection upstream's example does not: each node has four addressed ConnectX-7 ports and this lane uses two of them, one per neighbour. |
 | O2 | **Edited:** `spark_ds41f/config.py` — both `git` commands restricted to the current directory (`-- .`). | Before deploying, upstream runs `git status` and `git ls-files` across the whole repository to prove the checkout is clean. Our copy of upstream sits one level down inside `spark-recipes`, so an unrestricted check also sees `model-name-proxy/`, the root docs and any stray file, and the deployment then refuses permanently because the repository looks dirty. The scoped form answers the question the check is actually asking. |
 | O3 | **Edited:** `spark_ds41f/cluster.py` — the "does the deployed commit carry `config/*.json`?" check resolves paths under `upstream/`. | `git show <commit>:config/cluster.json` resolves that path from the top of the repository, not from the current directory. Vendored one level down, upstream's check always answered "no" and the first `cluster sync` aborted with "the deployed commit does not carry it". Resolving the path under the checkout's own root fixes it. Same cause as O2. |
-| O4 | **Added:** `config/site.json` — a two-line file naming the serving shape this site is cabled for (`tp4-ring`). | This is the file where a site declares its cabling. Upstream `.gitignore`s it and expects each operator to create it locally; our nodes deploy from a git checkout, so the file has to be committed (`git add -f`) or every node would fall back to `default_shape`. At 1209 it can also carry per-site `set{}` values (see R2); ours holds the shape only, on purpose. |
-| O5 | **Edited:** `packages/spark_ds41/spark_ds41/scheduler/mixin.py`, `packages/spark_ds41/tests/v1/worker/test_blast_radius.py` and `upstreams.lock.json` — carries upstream **[PR #1389](https://github.com/christopherowen/spark-ds41f/pull/1389)** byte-for-byte. | The sink-quarantine path stores a bare `str` where vLLM types the field `RequestError`, so a request flagged `SinkOutcome.CORRUPTED` makes the APIServer's msgspec decode fail and **rank 0 exits** — one corrupt request becomes a cluster outage (#1388). The fix wraps the message in `RequestError(code="numerical_corruption", …, retryable=True)`, so only that request fails and the engine stays up. The patched tree changes the `spark_ds41` digest, so `upstreams.lock.json` carries the new `expected_tree` and the image tag records the divergence (`spark-ds41f:1209-o5`). Retires at the first pin that carries #1389 or #1392; #1394 (the same path with `prompt_logprobs`) is *not* covered, so that parameter stays off. |
+| O4 | **Added:** `config/site.json` — a two-line file naming the serving shape this site is cabled for (`tp4-ring`). | This is the file where a site declares its cabling. Upstream `.gitignore`s it and expects each operator to create it locally; our nodes deploy from a git checkout, so the file has to be committed (`git add -f`) or every node would fall back to `default_shape`. At 1214 it can also carry per-site `set{}` values (see R2); ours holds the shape only, on purpose. |
 
 `upstream/VENDORED-AT.md` is the third added file: this recipe's own re-vendor record and re-apply
-recipes, not a change to upstream's code.
+recipes, not a change to upstream's code. **O5 retired at 1214:** PR #1389 is merged upstream, so
+`packages/spark_ds41` and `upstreams.lock.json` are the pin's own bytes and the sink-quarantine
+fix needs no site file.
 
 ### Serving settings that differ
 
@@ -137,11 +138,11 @@ recipes, not a change to upstream's code.
 | `environment.GLOO_SOCKET_IFNAME`, `environment.TP_SOCKET_IFNAME` and `shapes.tp4-ring.environment.NCCL_SOCKET_IFNAME` — the interface the bootstrapping sockets bind to. Ours: `wlP9s9`, the wireless link this cluster is managed over. Upstream: `enP7s7`, a wired port. | The wired management port is physically down at this location. This affects only the control-plane sockets; the GPUDirect/RoCE traffic uses the ConnectX-7 ports named elsewhere. |
 | `shapes.tp4-ring.nodes_config` — which node map the ring shape reads. Ours: `config/nodes-ring4.json`. Upstream: `config/nodes-ring4.local.json`. | A consequence of O1: upstream's filename cannot be committed. |
 | `serve_args[*].served-model-name` — the model name clients put in API requests. Ours: `deepseek-v41-flash`. Upstream: `deepseek-v4.1-flash`. | The `model-name-proxy` presents one stable client-facing name (`spark-llm`) and forwards to this backend name; clients are configured against it. Adopting upstream's name would 404 every completion unless the proxy configuration and the clients changed in the same window. Kept by owner decision 2026-12-06. |
-| `container.image` and `container.expected_labels.local.spark-ds41f.spark_ds41.tree`. Ours: `spark-ds41f:1209-o5` with tree `326e9d8c…`. Upstream: `spark-ds41f:1209` with the lock's `f35e4da7…`. | O5 edits `packages/spark_ds41`, so its label moves with the patch. It returns to the lock's value when a tag carries the fix. |
-| `host.fan_control` — whether host tooling should expect a fan-control kernel module. Ours: `false`. Upstream: not set (defaults to true). | The fan-control module is **EC-refused** on this firmware (`0x03000d07`): the driver's probe/write path is not answered, and the documented floor writes fail even with the MOK key enrolled. The MOK key *is* enrolled (the memory saver loads), so this is not a pending enrollment. 1209's `doctor` respects the setting for sites that run without fan control instead of warning on every run. Re-test only if NVIDIA ships an EC firmware that restores the write path or the driver grows one. |
-| The `glp` block — an optional "steered" variant of the model (GLP-27): a second served name with a small vector file that nudges the model's behaviour, applied at a set strength (`alpha`). Ours: absent. Upstream: present, at `alpha 2.0`. | This lane serves one name, and the block would have every node fetch a steering vector it never serves. Removing it is the supported way to say "this site does not serve the steered variant". Kept absent unless we decide to serve the second name. |
-| `upstreams_config` — an optional override naming a separate source lock. Ours: absent. Upstream: `releases/spark-ds41f-1209/upstreams.lock.json`. | With no override the build reads the tree's own `upstreams.lock.json`, which is the copy that carries O5's `spark_ds41.expected_tree`. The release-lock copy is left untouched as the rollback reference. |
-| `shapes.tp4-ring-4k` — a site-added shape extending `tp4-ring`: 16 concurrent requests, 8,192-token batches, 10.5 GiB KV, the retained 4 KiB fallback kernel, no memory-saver module, and `speculative.copy_drafts_max_drafts: 30`. Upstream has no equivalent in `cluster.json`. | It is the retained rollback and is selected only by an explicit regeneration plus a `site/lane.env` flip (see [host baseline and serving shape](#host-baseline-and-serving-shape)). The `30` caps the compressor-state ring at 32 rows and removes the KV-block padding of upstream #1391: the same 10.5 GiB pool held 10,394,503 tokens (9.91×) at `31` and 12,032,860 (11.48×) at `30`. The served `tp4-ring` keeps upstream's `31` and is unaffected. Open item F1 deletes the shape after a soak. |
+| `container.image` and the tree labels. Ours: `spark-ds41f:1214` with the lock's five labels. Upstream: `spark-ds41f:1214` too. | The image tag differs only because we build it locally from this tree; the labels are the release lock's own, since O5 retired. The previous `spark-ds41f:1209-o5` remains the rollback image. |
+| `host.fan_control` — whether host tooling should expect a fan-control kernel module. Ours: `false`. Upstream: not set in `cluster.json` (defaults to true; 1214's docs put it in `site.json` `set{}`). | The fan-control module is **EC-refused** on this firmware (`0x03000d07`): the driver's probe/write path is not answered, and the documented floor writes fail even with the MOK key enrolled. The MOK key *is* enrolled (the memory saver loads), so this is not a pending enrollment. `doctor` respects the setting for sites that run without fan control instead of warning on every run. Re-test only if NVIDIA ships an EC firmware that restores the write path or the driver grows one. |
+| The `glp` block — an optional "steered" variant of the model (GLP-27): a second served name with a small vector file that nudges the model's behaviour, applied at a set strength (`alpha`). Ours: absent. | Upstream also omits it at 1214 (no 1214 GLP vector is published yet), so this is no longer a divergence; the block would have every node fetch a steering vector this lane never serves. Kept absent unless we decide to serve the second name. |
+| `upstreams_config` — an optional override naming a separate source lock. Ours: absent. Upstream's release profile: `releases/spark-ds41f-1214/upstreams.lock.json`. | With no override the build reads the tree's own `upstreams.lock.json` — identical to the release lock at 1214, now that O5 retired. The release-lock copy is left untouched as the rollback reference. |
+| `shapes.tp4-ring-4k` — a site-added shape extending `tp4-ring`: 16 concurrent requests, 8,192-token batches, 10.5 GiB KV, the retained 4 KiB fallback kernel, no memory-saver module, and `speculative.copy_drafts_max_drafts: 30`. Upstream has no equivalent in `cluster.json`. | It is the retained rollback and is selected only by an explicit regeneration plus a `site/lane.env` flip (see [host baseline and serving shape](#host-baseline-and-serving-shape)). The `30` caps the compressor-state ring at 32 rows and removes the KV-block padding of upstream #1391: the same 10.5 GiB pool held 10,394,503 tokens (9.91×) at `31` and 12,032,860 (11.48×) at `30`. At 1214 the base `tp4-ring` also ships `30`, so the override is now the shape's explicit record rather than a divergence. Open item F1 deletes the shape after a soak. |
 | `shapes.tp4-ring.notes` — the free-text note on the base shape. Ours appends one sentence recording this site's port selection ("2-PF subset (`rocep1s0f0`/`f1`), sockets on `wlP9s9`"). | Documentation only: it puts the site's port choice where someone reading the base shape will see it. No runtime effect. |
 
 ### Repository-level choices
@@ -149,7 +150,7 @@ recipes, not a change to upstream's code.
 | # | what the difference is | why it exists and what we decided |
 |---|---|---|
 | R1 | The upstream project is vendored as a subdirectory of `spark-recipes` rather than checked out at the root of its own repository. | A second per-node checkout was judged worse than a subdirectory. **Deferred:** `main` is a filtered export of `dev` and the configuration names this repository and this subdirectory, so un-vendoring would change what every node checks out — a deployment change, not a file move. It would remove the need for O2 and O3, which is the only saving. Revisit only alongside a planned redeploy. |
-| R2 | `config/site.json` is committed with `git add -f` because upstream does not track it. | 1209 supports `set{}` in that file for the values that name a site without a commit (`distributed.master_addr`, `host.home`, `host.fan_control`, `deployment.{path,repository,branch}` and the three socket interfaces). **Available at this pin, deliberately deferred:** `bin/start.sh`'s drift check reads `cluster.json` directly, and moving four groups of values into a git-ignored file in the same change as an engine re-base would put two variables in flight at once. Adopt `set{}` in a change of its own, then shrink `cluster.json` to the shape and the switches. |
+| R2 | `config/site.json` is committed with `git add -f` because upstream does not track it. | The pin supports `set{}` in that file for the values that name a site without a commit (`distributed.master_addr`, `host.home`, `host.fan_control`, `deployment.{path,repository,branch}` and the three socket interfaces). **Available at this pin, deliberately deferred:** `bin/start.sh`'s drift check reads `cluster.json` directly, and moving four groups of values into a git-ignored file in the same change as an engine re-base would put two variables in flight at once. Adopt `set{}` in a change of its own, then shrink `cluster.json` to the shape and the switches. |
 | R3 | `bin/guard.sh` keeps the container-name patterns of all four lanes that have ever served here, including the three archived ones. | Only one lane can have the GPUs and port 8000 at a time. The guard's second job is catching a container left behind by a lane we retired, and those names are how it recognises one. **Kept:** collapsing the list to "is `spark-ds41f` running" would be a separate change with its own verification, and it would let a forgotten container half-launch this lane. |
 | R4 | `model-name-proxy` is a small nginx container that presents one stable client-facing model name (`spark-llm`) and forwards to whatever the lane serves (`deepseek-v41-flash`). | It exists so client configuration does not change when the engine or the served name does. **Kept** (owner decision 2026-12-06): the stable name is a client contract independent of lane count, and removing it is a coordinated client change, not a side effect of anything else. `BACKEND_MODEL` must match the served name — a stale value 404s every completion, so check `model-name-proxy/.env` after any served-name change. |
 
@@ -162,10 +163,12 @@ recipes, not a change to upstream's code.
 
 ## Upstream status
 
-The pin is `spark-ds41f-1209` plus O5. Upstream's `main` has moved only in documentation, site
-records and experiment receipts since the tag, so nothing there needs re-pinning; the drift check
-lives in `upstream/VENDORED-AT.md`. Three open upstream faults shape how this lane is operated,
-and each has a check or a rule in [Troubleshooting](#troubleshooting):
+The pin is `spark-ds41f-1214`. It is a **checkpoint release**: it switches the default model to
+the 1214 weights, moves to vLLM `0.35`, and fixes the Engram cache reuse across checkpoints
+(#1407), but it ships **no new benchmark suite** — every shape still names its 1209 reference.
+Treat the first bench as part of adoption. The upstream record lives in `upstream/VENDORED-AT.md`.
+Three upstream faults shape how this lane is operated, and each has a check or a rule in
+[Troubleshooting](#troubleshooting):
 
 - **#1036 — XID 43 engine deaths.** The driver reports an illegal or unspecified GPU launch and
   the whole engine dies with it. Several external sites report it on both 4 KiB and 64 KiB
@@ -175,9 +178,9 @@ and each has a check or a rule in [Troubleshooting](#troubleshooting):
   log-probabilities kills the engine with a packed-ABI shape mismatch on `prompt_ids`; #1394 is a
   second crash in the same path when that parameter is on. Keep `prompt_logprobs`, and `echo` +
   `logprobs`, off this endpoint, and run probes that send them only with the lane idle.
-- **#1388 / #1389 / #1392 — the sink-quarantine crash.** A request flagged `SinkOutcome.CORRUPTED`
-  kills rank 0 on the released image. O5 carries the fix; `spark-ds41f:1209` remains the rollback
-  and still has the crash.
+- **#1388 / #1389 / #1392 — the sink-quarantine crash.** Fixed upstream at this pin (PR #1389
+  merged); `spark-ds41f:1209-o5` carries the same fix, and the older `spark-ds41f:1209` remains
+  the rollback and still has the crash.
 
 ## Host settings and their owners
 
@@ -231,7 +234,7 @@ All commands run **on the head node**, from this recipe's directory in the nodes
 `config/cluster.json` `deployment.branch` must name the same branch, and the checkout must be on
 it: `cluster sync` refuses a commit that is not reachable from `origin/<that branch>`, and
 `bin/start.sh` refuses to launch from another branch or from a checkout with tracked
-modifications. It is `main` at rest and **`dev` for the current validation window**; a two-line
+modifications. It is `main` at rest and **`dsv41-1214` for the current validation window**; a
 flip-back commit returns both values to `main` before the promotion, so the promoted tree — and
 therefore the nodes' `main` — carry the deployed recipe.
 
@@ -288,14 +291,14 @@ probe (decode corruption), check for zero `NCCL WARN` lines in all four logs, an
 | NCCL "invalid usage" right after start | A ring port gained or lost its IPv4 RoCE address. Run `site/gate-gid-slot.sh`. |
 | Engine dies with `prompt_ids input mapping shape[0] violates packed ABI constraint` | Upstream #1356 (open): a short prompt-logprobs request beside live decoding. Keep `prompt_logprobs` and `echo`+`logprobs` off this endpoint, and run probes that send them only with the lane idle. |
 | An engine dies with no request-level error, and the log carries an XID 43 line | Upstream #1036 (open): the driver reports an illegal GPU launch and the engine dies with it. No root cause is established. Preserve all four engine logs (`./bin/stop.sh` captures them before removing the containers), then restart. |
-| Image build refuses | It needs at least 64 GiB of available memory and no `spark-ds41f` or `^dsv41-` container. Stop the lane first. The build also pulls the ARM64 base image (`docker.io/vllm/vllm-openai@sha256:9e55ab45…`, several GB) and compiles the `packages/spark_ds41` wheel, so give it network and time. |
+| Image build refuses | It needs at least 64 GiB of available memory and no `spark-ds41f` or `^dsv41-` container. Stop the lane first. The build also pulls the ARM64 base image (`docker.io/vllm/vllm-openai@sha256:3b2e7471…`, several GB) and compiles the `packages/spark_ds41` wheel, so give it network and time. |
 | `cluster start` refuses: "the nodes run different kernels" | Every rank must report the same `uname -r` and page size. One node booted into the other kernel of the pinned pair is enough to refuse; boot them all into `7.0.0-1019-nvidia-64k` (the retained `7.0.0-1019-nvidia` is only for a deliberate `tp4-ring-4k` rollback). |
 | Start prints "still starting after Nm" every minute | The launcher reports the head rank's latest log line while it waits. A first start compiles every kernel and can take ~45 minutes; leave it running rather than starting a second one. |
-| Head log: `msgspec.ValidationError: Expected \`object \| null\`, got \`str\`` then `AsyncLLM output_handler failed` | [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388) **on the unpatched image** (`spark-ds41f:1209`, now only the rollback): a numerically corrupt request reached the quarantine path, which crashes the APIServer — the cluster is down until it restarts. Preserve the four logs, restart with `./bin/stop.sh` (removes) and `./bin/start.sh`. If you see this on `spark-ds41f:1209-o5`, the O5 patch is missing from the running image — check `docker ps` against `site/lane.env` `IMAGE`. |
-| A request comes back with `code: numerical_corruption`, `retryable: true`, and the engine stays up | **That is O5 working** (see the site-layer table): the corrupt request was isolated instead of killing rank 0. Retry it; if it repeats on the same prompt, record the request and report — the underlying numerical event is #1388's subject, not a new fault. |
+| Head log: `msgspec.ValidationError: Expected \`object \| null\`, got \`str\`` then `AsyncLLM output_handler failed` | [#1388](https://github.com/christopherowen/spark-ds41f/issues/1388) on a **pre-1214 image** (`spark-ds41f:1209`, now only the rollback): a numerically corrupt request reached the quarantine path, which crashes the APIServer — the cluster is down until it restarts. Preserve the four logs, restart with `./bin/stop.sh` (removes) and `./bin/start.sh`. At 1214 the fix is upstream (PR #1389), so seeing this on `spark-ds41f:1214` means a stale/mismatched image — check `docker ps` against `site/lane.env` `IMAGE`. |
+| A request comes back with `code: numerical_corruption`, `retryable: true`, and the engine stays up | **That is the #1389 behaviour working** (upstream at 1214): the corrupt request was isolated instead of killing rank 0. Retry it; if it repeats on the same prompt, record the request and report — the underlying numerical event is #1388's subject, not a new fault. |
 | On the `tp4-ring-4k` rollback, KV capacity reads `10,394,503` / `9.91x` instead of `12,032,860` / `11.48x` | The rollback shape's `speculative.copy_drafts_max_drafts: 30` is missing — it is what removes #1391's KV padding. Check the tree (`grep -A2 speculative upstream/config/cluster.json`) and the engine argv (`"copy_drafts_max_drafts":30`). |
-| On `tp4-ring`, KV capacity is far below `16,126,901` / `15.38×` | The 64 KiB kernel or the memory saver is not active, or the tree is still on `tp4-ring-4k`. Check `site/lane.env` `SHAPE`, the boot line, `getconf PAGESIZE`, and `uvm_pack_sysmem_leaf_tables=Y`. |
-| A client sends `thinking_token_budget` and thinking runs past it | [#1384](https://github.com/christopherowen/spark-ds41f/issues/1384): the parameter is accepted and ignored at 1209. Bound the budget client-side (`max_tokens`) until a patched image exists. |
+| On `tp4-ring`, KV capacity is far below the shape's receipt (`16,126,901` / `15.38×` at 1209; re-measure on 1214) | The 64 KiB kernel or the memory saver is not active, or the tree is still on `tp4-ring-4k`. Check `site/lane.env` `SHAPE`, the boot line, `getconf PAGESIZE`, and `uvm_pack_sysmem_leaf_tables=Y`. |
+| A client sends `thinking_token_budget` and thinking runs past it | [#1384](https://github.com/christopherowen/spark-ds41f/issues/1384): the parameter is accepted and ignored at 1209; the 1214 notes do not claim it fixed. Bound the budget client-side (`max_tokens`) until a patched image exists. |
 | Structured (`json_schema`) requests feel much slower than plain chat | [#1387](https://github.com/christopherowen/spark-ds41f/issues/1387): grammar bitmask rows cross the control LAN, and this cluster's control plane is over `wlP9s9`. Prefer plain text or tool-call JSON where the client can. |
 | The boot log says the engine found a *different* container | `cluster start` refuses to replace an engine started from another profile. That is correct; stop it with that profile's own `bin/stop.sh`. |
 

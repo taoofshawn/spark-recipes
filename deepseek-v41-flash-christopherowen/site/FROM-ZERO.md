@@ -167,33 +167,45 @@ cd upstream
 python3 bin/spark doctor                         # configuration OK
 ```
 
-The model is the already-present HF cache snapshot
-`models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e10…` mounted read-only at
-`/hub`; there is **no materialization step** in this lane (unlike the SGLang lane's hardlink
-tree). Verify per node:
+At this pin the model is `DeepSeek-V4.1-Flash-1214` (`8108c1f477ea…`), ~510 GB, in the HF cache
+snapshot `models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f4…` mounted read-only
+at `/hub`; there is **no weight modification and no materialization step** in this lane (unlike
+the SGLang lane's hardlink tree). Download it once per node — the launcher checks free space
+first, and the pinned revision matters (HF `main` is `1589ebaa…`, a README-only difference):
 
 ```bash
-ls ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e10*/ | wc -l
+cd upstream
+python3 bin/spark doctor --download              # hf download at the pinned revision, per node
+ls ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f4*/ | wc -l
+```
+
+Because 1017 and 1214 share Engram shapes, the packed tables from the old checkpoint are
+silently reusable by name+size. 1214 fingerprints them and repacks on its own; still clear the
+host directory before the first 1214 boot on each node:
+
+```bash
+# from the recipe directory (the host side of the container's /cache mount)
+rm -f upstream/cache/spark-ds41f/engram-264-v1/*.packed
 ```
 
 ## 5. Image — on the head, with the lane down
 
 ```bash
 cd upstream
-python3 bin/spark build prepare                  # fetches the pinned sources, applies 19+14+4+2+1 patches
+python3 bin/spark build prepare                  # fetches the pinned sources, applies 24+14+4+2 patches
 python3 bin/spark build check                    # verifies patch heads/trees
 free -g | sed -n 2p                             # need >= 64 GiB MemAvailable
 python3 bin/spark --cluster-config config/cluster.json build image --apply
 python3 bin/spark --cluster-config config/cluster.json build distribute --apply
 ```
 
-Needs no `spark-ds41f`/`^dsv41-` container running and ≥64 GiB free memory. The 1209 build also
-pulls its base image (`docker.io/vllm/vllm-openai@sha256:9e55ab45…`) and compiles the
-`packages/spark_ds41` wheel in-image, so give it network and time. Distribution
+Needs no `spark-ds41f`/`^dsv41-` container running and ≥64 GiB free memory. The 1214 build also
+pulls its base image (`docker.io/vllm/vllm-openai@sha256:3b2e7471…`, CUDA 13.5.79) and compiles
+the `packages/spark_ds41` wheel in-image, so give it network and time. Distribution
 streams the image over the management link (~30 GB ≈ 6 min/node) and re-checks content
-identity per node. The result must carry six tree labels equal to
-`releases/spark-ds41f-1209/cluster.json`'s `expected_labels` (see `site/lane.env`
-`EXPECTED_LABELS`).
+identity per node. The result must carry **five** tree labels equal to
+`releases/spark-ds41f-1214/cluster.json`'s `expected_labels` (see `site/lane.env`
+`EXPECTED_LABELS`; `tile_kernels` retired at 1214).
 
 ## 6. Serve
 
@@ -240,7 +252,8 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
 | `doctor`: "tracked secret-like path" | the node map was renamed to `*.local.json`; keep `config/nodes-ring4.json` |
 | `build prepare`: missing patch | the closure was hand-edited; regenerate it |
 | image build refuses | ≥64 GiB free memory and no `spark-ds41f` container |
-| `Permission denied` running `bin/spark` or `scripts/memguard*.sh` on a node | the vendor pass committed the tree `100644`; upstream pins the executed paths `100755` (the 1209 tree carries all 130 of them). Restore modes with `git update-index --chmod +x`, push, pull — see `upstream/VENDORED-AT.md` step 4. Do not chmod on the node |
+| `Permission denied` running `bin/spark` or `scripts/memguard*.sh` on a node | the vendor pass committed the tree `100644`; upstream pins the executed paths `100755` (the 1214 tree carries all 130 of them). Restore modes with `git update-index --chmod +x`, push, pull — see `upstream/VENDORED-AT.md` step 4. Do not chmod on the node |
+| first 1214 boot prints wrong answers / repeated Engram repacks | the host `upstream/cache/spark-ds41f/engram-264-v1/` still holds 1017's packs; 1214 fingerprints and prunes them, but clearing them first is the explicit switch (`rm -f …/*.packed`) |
 | `rw mount source is unavailable: …/upstream/cache` | `{checkout}/cache` must exist on every node before the first start; `cluster sync` creates it at 1209, older pins need the `mkdir` above |
 | `cluster start` refuses: "the nodes run different kernels" | new at 1209: every rank must report the same `uname -r` and page size; boot them all into `7.0.0-1019-nvidia-64k` (the retained `7.0.0-1019-nvidia` is only for a deliberate `tp4-ring-4k` rollback) |
 | `shape tp4-ring-4k: unset belong to every shape, not one` | `unset` is an arm-overlay key, not a shape key (`scripts/recipe.py:58`, rejection at `:166`); measure an unset arm by deleting the key from the extended shape |
@@ -255,5 +268,5 @@ git ls-files -s -- bin scripts | grep -v '100644'      # expect: bin/spark + the
   containers.
 - **No performance baselines** — they live in the `dev` branch's `research.md` with dates and caveats.
 - **No upstream-unqualified shape claim on `tp4-ring`** — it is upstream's own qualified shape
-  (its 1209 suite receipt). The `tp4-ring-4k` rollback remains unqualified (`--unqualified-shape`)
-  until this site promotes a bench run.
+  (its 1209 suite receipt; 1214 ships no bench of its own). The `tp4-ring-4k` rollback remains
+  unqualified (`--unqualified-shape`) until this site promotes a bench run.

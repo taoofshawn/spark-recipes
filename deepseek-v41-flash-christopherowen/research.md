@@ -1637,3 +1637,61 @@ release's own profile (`releases/spark-ds41f-1209/cluster.json`) in **36 leaf va
 13 added (the `tp4-ring-4k` block plus `host.fan_control`), 10 removed (the `glp` block plus
 `upstreams_config`). This supersedes the "32 leaf values" figure.
 
+
+## 2026-12-15 — re-vendor to `spark-ds41f-1214` (tree + docs on branch `dsv41-1214`; nothing built, nothing downloaded, no node touched)
+
+**what:** moved the pin from `spark-ds41f-1209` (`dd884172`) to **`spark-ds41f-1214`**
+(`585cf27c`, annotated tag, released 2026-12-14 16:02Z), replaced `upstream/` with the 1214
+closure, re-applied the site layer (O1–O4; **O5 retired**), updated `site/lane.env`, the recipe
+`README.md`, `site/FROM-ZERO.md` and `upstream/VENDORED-AT.md`. Everything is on the topic branch
+**`dsv41-1214`** off `dev`. The lane itself is untouched: the nodes still serve `spark-ds41f:1209-o5`
+on 1209 and the tree has not been built or synced.
+
+**why:** 1214 is the release for the new checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1214`
+(`8108c1f477ea`, HF lastModified 2026-12-14, ≈510 GB). Beyond the weights it carries the fix that
+makes the switch safe: **checkpoint-fingerprinted Engram packs (#1407)**. 1017 and 1214 share
+Engram tensor shapes and byte lengths, so the legacy name+size check silently reused 1017's packed
+tables — the forum author's own caveat (#284) and the release notes agree that a bare weight swap
+needs a cache purge. 1214 additionally brings tokenizer/prompt-encoding parity for 8 visual/GUI
+grounding control tokens (`0009`), vLLM `0.35`, CUDA `13.5.79`, typed `ced`/`l2_prefetch`/
+`scheduler`/`sink` blocks, and PR #1389 merged. It is a **checkpoint release without benches**
+(author's words on the thread: "shadow release… no benches"); every shape still names its 1209
+reference.
+
+**tree check (blob hashes, not prose):** bare clone `.research/re-vendor-1214/upstream.git` at
+`585cf27c`, `closure/extract.py` with the four 1209 suites → **1,109 files** from the pin, 130
+executables (same census as 1209). After the site layer: **1,112 tracked, 1,109 from the pin,
+1,106 byte-identical, 3 edited** (`config/cluster.json`, `spark_ds41f/config.py`,
+`spark_ds41f/cluster.py`), **3 added** (`config/nodes-ring4.json`, `config/site.json`, this
+record's `VENDORED-AT.md`). CR scan: only the pin's own bytes (two PNGs + four `.csv` audit files).
+Modes: `git add` on Windows recorded 100644, but the old index preserved the executable paths with
+`core.filemode=false`; the 130 `100755` entries were diffed against the extractor's census and
+match exactly.
+
+**config delta vs the release profile** (`releases/spark-ds41f-1214/cluster.json`): **13 leaf
+values** — 10 changed (deployment path/repository/branch, `distributed.*`, the three socket
+interfaces, served name, shape note), 2 added (`host.fan_control: false`, `deployment.branch`),
+1 removed (`upstreams_config`). `glp` is absent upstream at 1214 too, so that row retires.
+Note: 1214's base `tp4-ring` now ships `speculative.copy_drafts_max_drafts: 30`, the value our
+`tp4-ring-4k` rollback already used; #1391's KV padding is moot on both shapes, and the served
+`tp4-ring` KV capacity should be re-measured rather than compared with the 1209 receipt.
+
+**verification (static + WSL, nothing on the cluster):** appliers ran their own asserts; the CLI
+imports `fcntl`, so `verify-vendor.sh` ran under WSL from a stand-in repo: **`doctor` =
+configuration OK**, `render spark-0f0b` shows `spark-ds41f:1214`, the weights path
+`/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f4…` and
+`--served-model-name deepseek-v41-flash`; the start plan reads `image spark-ds41f:1214`, shape
+unchanged (`tp4-ring`, qualified via the 1209 suite).
+
+**weights state at the time of writing (read-only SSH):** the head node holds a **partial 57 GB**
+of 1214 under the HF **`main`** revision `1589ebaad…` (8 `.incomplete` files); the three workers
+have none. HF `main` differs from the pinned `8108c1f4` only in `README.md`, but the model block
+names the pinned snapshot, so the download must be resumed at `--revision 8108c1f4…`
+(`bin/spark doctor --download` does this per node). Free disk: 953 G / 1.1 T / 1.2 T / 1.2 T.
+
+**next (owner-run):** resume the 1214 download on all four nodes; `bin/stop.sh`; `rm -f
+upstream/cache/spark-ds41f/engram-264-v1/*.packed`; `build prepare` → `build check` → `build
+image` → `build distribute`; `cluster sync`; `bin/start.sh`; `doctor --live`; then bench and a
+quality probe — the first 1214 numbers are ours to produce. Rollback image: `spark-ds41f:1209-o5`
+with the 1209 tree (the branch keeps it reachable). **Open:** upstream's promised 1214
+qualification round, a 1214 GLP vector, and F1 (delete `tp4-ring-4k` after a settled period).

@@ -61,7 +61,7 @@ repository. Every one is an error unless marked **warn**.
 | Benchmark reference | a `benchmark_reference` is set but is not a repository-relative path to an existing report, or that report was measured on another node count, transport or `kernel_backend`; **warn** when the report does not record one of them |
 | Memory guards | a guard value is missing or not positive; the startup guard is not larger than the steady guard; `host.memguard_warn_gib` is not a non-negative integer, or is not 0 and not larger than the steady guard; `host.defragment_before_start` is set but is not true or false |
 | Deployment | `repository`, `path`, `ready_url` or `ready_timeout_seconds` is empty; `launch_enabled` is not true or false |
-| Sources | a revision is not a full commit SHA; a tracking ref or upstream is missing; a patch series or patch file is missing; a patch set's fingerprint differs from the source manifest; TileLang is listed without TileKernels (or the reverse) |
+| Sources | a revision is not a full commit SHA; a tracking ref or upstream is missing; a patch series or patch file is missing; a patch set's fingerprint differs from the source manifest |
 | Image identity | the image's expected tree labels do not match the source manifest; a sparknet transport runs on an image without sparknet; a sparknet configuration that pins no GID slot runs on a sparknet before 0.5.0 |
 | GLP steering | a `glp` field is malformed: `repo` is not `<owner>/<name>`, `revision` not a full commit SHA, `file` not a `.gguf` name, `sha256` not 64 hex digits; `glp.served_model_name` is not served exactly once after the first `--served-model-name` (the first is the stock model every tool and probe uses); `WEIGHTLESS_STEER_*` is set without a `glp` block |
 | Secrets | a tracked file is named `.env`, `id_rsa`, `id_ed25519` or `credentials.json`, or ends in `.pem`, `.key`, `.local.env` or `.local.json` |
@@ -195,6 +195,13 @@ engine, the stock model name included. A refusal is an error naming the image, t
 file's `glp.spec_version` and `glp.hook_point`, and the reader's reason. The check is
 skipped when the head lacks the image; the image checks report that.
 
+### Loop adapter and `--download`
+
+A profile with a `loop` block follows the same contract for the `AC7.1` loop adapter (`JordiHugging/spark-ds41f-loop-adapter` `checkpoints/adapter-candidate-7.1`, mounted read-only at `/loop` and served as `deepseek-v4.1-flash-looping` beside stock and `deepseek-v4.1-flash-weightless`):
+- An absent adapter directory on any node emits one warning and omits the `loop` block across every rank without reporting config drift.
+- A present directory with a missing file or a sha256 mismatch against `loop.files` is an error, and on the head the profile image's `python3 -m spark_ds41.model.loop /loop` reader validates the manifest and tensors without a GPU or network.
+- `bin/spark doctor` remains read-only by default. Passing `bin/spark doctor --download` checks free disk space on each configured node, downloads any missing `1209` model snapshot, `GLP-27` vector, or `AC7.1` loop adapter files into `{home}/.cache/huggingface/hub`, and verifies every shard and pinned sha256 digest.
+
 ### CPU pinning
 
 When a profile pins serving to CPUs (`--cpuset-cpus=` in `container.docker_run_args`),
@@ -314,8 +321,13 @@ since.
 After the kill the guard saves what `docker rm -f` would otherwise destroy to
 `/var/log/spark-memguard/<container>-<UTC time>/` (`MEMGUARD_EVIDENCE_DIR`):
 `meminfo.txt` (`/proc/meminfo` read just before the kill), `ps-rss.txt` (the
-largest host processes), `inspect.json` and `container.log` (the last 2000
-lines). The journal names that directory. Saving never delays the kill.
+largest host processes), `inspect.json` (Docker state only) and `container.log`
+(the last 2000 lines). The journal names that private directory. Saving
+never delays the kill.
+
+After startup the same guard reports an unexpected container exit at
+error priority, including exit code zero. Coordinated shutdown disarms
+the guard first. See [outage detection and recovery](model-watch.md).
 
 A host may set a warn line above the steady guard, `host.memguard_warn_gib`
 (default 0: none). The steady guard then logs `low headroom on <container>

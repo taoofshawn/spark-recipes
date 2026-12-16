@@ -1695,3 +1695,34 @@ image` → `build distribute`; `cluster sync`; `bin/start.sh`; `doctor --live`; 
 quality probe — the first 1214 numbers are ours to produce. Rollback image: `spark-ds41f:1209-o5`
 with the 1209 tree (the branch keeps it reachable). **Open:** upstream's promised 1214
 qualification round, a 1214 GLP vector, and F1 (delete `tp4-ring-4k` after a settled period).
+
+## 2026-12-16 — 1214 lane up: weights in, image built, gates green
+
+The `dsv41-1214` validation branch is now the served lane. Nodes are detached at `e25c79b`
+(origin/dsv41-1214 tip) by `cluster sync`, all four hold `spark-ds41f:1214`
+(sha256 `da5df4af…`), and the endpoint serves `deepseek-v41-flash` (1M ctx) on :8000.
+Rollback remains `spark-ds41f:1209-o5` + the `dev` tree.
+
+- **weights:** `doctor --download` from the head materialized the pinned `8108c1f4` snapshot on
+  all four nodes — the earlier partial HF-`main` download shared its blobs, so this was instant.
+- **disk (6d14 only):** the download pre-check wants ≥220 GiB free under `~/.cache`; 6d14 had
+  115 GiB. Freed it by deleting `models--zai-org--GLM-5.3-Flash` (306 GiB — the **archived FP8
+  GLM lane's** checkpoint, regenerable via `hf download`) → 421 GiB free. 1017 and NVFP4 caches
+  untouched. Worth doing on the other three when disk pressure appears.
+- **Engram packs are root-owned** (the container writes them as root): `rm` as `sdrew` fails;
+  `sudo -n rm` works. Cleared 2 packs/node before the switch; after boot each rank wrote **two
+  fingerprinted packs** (`engram-layer{1,14}-tp4-rank{N}-<hash>.packed`) — #1407 working as
+  designed, no manual prune needed on future checkpoint switches.
+- **build:** `build prepare`/`check` clean (4 tree labels match the lock); image built in
+  1,036 s (lowest MemAvailable 109.2 GiB); distribute ~20 min for the three workers.
+- **boot:** cold start **894 s** — TileLang compiled a 4-job wave (`gemm_mxfp8`, `rope`,
+  `indexer_score`, `quarantine_with_cols`, …); caches should make the next start ~2–4 min.
+  **KV capacity 18,701,429 tokens / 17.84×** at `tp4-ring` — above the 1209 receipt
+  (16,126,901 / 15.38×), consistent with upstream shipping `copy_drafts_max_drafts: 30` in the
+  base shape (#1391 padding gone). This is the new tp4-ring reference until the first 1214 bench.
+- **gates (all green):** `/v1/models` one name, `max_model_len` 1,048,576; emoji/CJK probe
+  `ok 😀 中文`, **0 × U+FFFD**; forced tool call returns `get_weather({"city":"Tokyo"})`;
+  **0 NCCL WARN** on all four ranks; head log 0 ERROR/Traceback; SpecDecoding mean acceptance
+  **5.62** (draft rate 97.4%) from the probe traffic.
+- **not done:** no bench (30-min warm-up rule; 1214 is unbenched upstream — first numbers are
+  ours), no promotion work, `main` untouched.

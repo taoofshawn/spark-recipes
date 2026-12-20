@@ -1726,3 +1726,49 @@ Rollback remains `spark-ds41f:1209-o5` + the `dev` tree.
   **5.62** (draft rate 97.4%) from the probe traffic.
 - **not done:** no bench (30-min warm-up rule; 1214 is unbenched upstream — first numbers are
   ours), no promotion work, `main` untouched.
+
+## 2026-12-20 — live-lane engine death: Xid 43 → CUDA 719 on shutdown; `bin/` restart cleared it
+
+- **symptom:** clients of the stable `:4000` name saw **502 Bad Gateway** from ~23:00Z. nginx
+  and the model-name-proxy were alive and merely reporting unhealthy — the backend `:8000` was
+  dark. The proxy was restarted by no one and recovered on its own; its healthcheck failure was
+  a symptom, not a cause.
+- **root-cause chain (evidence):** head container `spark-ds41f` Exited(0) at
+  2026-12-20T22:49:49Z (`OOMKilled=false`, empty error) — exit 0 is vLLM's orderly shutdown on a
+  fatal engine error, not a clean stop. Engine log: an in-flight `POST /v1/chat/completions`
+  from `127.0.0.1:54896` got **500** (the engine core was already dead beneath it) → uvicorn
+  graceful shutdown → during teardown `model_runner.shutdown()` hit
+  `torch.AcceleratorError: CUDA error: unspecified launch failure` (**719**) at
+  `vllm/v1/worker/gpu/model_runner.py:3401`, "Sticky error detected" → force-kill of EngineCore
+  and `VLLM::Worker_TP` → container exit → 502s.
+- **Xid 43 in the kernel journal (first live-lane occurrence):**
+  `Dec 20 17:49:44 spark-0f0b kernel: NVRM: Xid (PCI:000f:01:00): 43, pid=1893744,
+  name=VLLM::Worker, channel 0x00000002` — node-local EST, 5 s before the container exit,
+  matching the dying pid. The README watchlist row for upstream **#1036 (open)** describes the
+  signature as dying *with no request-level error*; here it **did** surface with a request-level
+  500, so that precondition is not required. Xid 43 is a launch fault in the dying process's GPU
+  context: it killed the process but left the device clean (`nvidia-smi` after the failure:
+  46 °C, persistence on, no processes) — lane restart clears it; no node reboot.
+- **not involved:** workers show no ring faults in the window (spark-6d14's log since 22:40Z is
+  only the sink-detector INFO line, 265 flagged rows); the O5 patch (`SinkOutcome.CORRUPTED` →
+  retryable, upstream #1389) does not apply — this was a driver-level sticky error, not sink
+  corruption. Teardown noise (2 leaked `psm_*` shared-memory objects, nanobind/Triton leaks) is
+  the known benign residue of a force-kill. Distinct from the earlier probe-era CUDA 719 entry:
+  that one had no Xid on any node and was probe-construction, not a serving fault.
+- **recovery:** `bin/stop.sh` captured all four engine logs first (head **49,179 lines** — the
+  Xid-43/CUDA-719 evidence — workers 1,454 each), stopped the memguards, removed the containers
+  and verified absence. `site/fabric/preflight.sh`: **ALL CHECKS PASS** (kernel
+  `7.0.0-1019-nvidia-64k`, page size 65536, kho=off, driver 580.178.04). `bin/start.sh`: guard
+  clear, worker-first, **API ready at +77.9 s** (warm JIT caches — compiles already done),
+  steady memguards on all four. Served shape `context 1,048,576, KV 16.5 GiB` — the qualified
+  `tp4-ring` shape, no `--unqualified-shape` flag.
+- **verification (all green):** 4 × `Up`; `/health` 200 on `:8000` and `:4000` (also 200 from
+  the workstation over the LAN — the original 502 path); `/v1/models` one name `spark-llm`;
+  smoke completion through the stable name echoed `你好🚀 ok` exactly, **0 × U+FFFD**. No bench
+  (30-min warm-up rule).
+- **watch:** #1036 stays open — if Xid 43 recurs at the next boot, escalate past lane restart
+  (preserve logs, then a node reboot). Recurrence across boots would change the story from a
+  one-off launch fault to a device/driver issue.
+- **docs:** the repo AGENTS.md still says the lane is "PARKED on `tp4-ring-4k`" pending MOK
+  enrollment — stale since the 12-16 boot: today's restart again came up on the qualified shape
+  with no flag and the preflight passed the saver checks. Flag to the owner rather than edit.

@@ -1884,3 +1884,8 @@ Rollback remains `spark-ds41f:1209-o5` + the `dev` tree.
   (`upstream/config/cluster.json` line 218) both verifiably say `dsv41-1214` — the declared
   validation window (the lane.env lines 40–47 comment), the sanctioned exception, not drift.
   Flag both to the owner rather than edit.
+- **owner decisions (2026-12-20):** the death-#2 data stays local — no comment on #1458 or
+  #1419. Publishing policy, set repo-wide by the owner and simpler than any upstream rule:
+  keep everything local, publish nothing; ignore upstream fork rules unless a local rule or
+  the owner explicitly countermands them. The star-the-repo rule is satisfied by the owner's
+  manual star (per-user state is not verifiable from here without owner credentials).

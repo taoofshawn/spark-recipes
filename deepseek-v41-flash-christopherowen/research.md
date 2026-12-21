@@ -1772,3 +1772,115 @@ Rollback remains `spark-ds41f:1209-o5` + the `dev` tree.
 - **docs:** the repo AGENTS.md still says the lane is "PARKED on `tp4-ring-4k`" pending MOK
   enrollment — stale since the 12-16 boot: today's restart again came up on the qualified shape
   with no flag and the preflight passed the saver checks. Flag to the owner rather than edit.
+
+## 2026-12-20 — second engine death 23:32Z: sticky 719 in TileLang `ced.copy_rows`, no Xid; head reboot recovered
+
+- **symptom/timeline:** 502s again on the stable `:4000`, ~43 min after the death-#1 restart.
+  The fresh process came up at 23:09:07Z (warm JIT caches; Engram packs
+  `engram-layer{1,14}-tp4-rank2-*.packed` `reused=True`; checkpoint snapshot
+  `8108c1f477ea07125394e8be834696f6f9b13cfe`; memory_breakdown rank 2: weights 73.42 GiB,
+  KV 16.5 GiB). spark-6d90's only runtime line was a sink-detector INFO at 23:30:18Z (1 flagged
+  row, draft zero — informational). The GPU wedged ≤ 23:31:42Z (the watchdog window that closed
+  at 23:32:42 had ≤ 60 s to run); the sticky error surfaced 23:32:40Z; the fail-stop raised
+  23:32:42Z; `:8000` dark → 502 on `:4000`. Process age at death: ~23.5 min.
+- **root cause (verbatim chain, head capture `20261220-185750-spark-0f0b-spark-ds41f.log`
+  L404–480, every frame tagged `23:32:42 [multiproc_executor.py:1360]`):** a sampling-path
+  TileLang kernel launch failed —
+  `spark_ds41/worker/mixin.py:1636 _roce_sample_tokens_guard` →
+  `vllm/v1/worker/gpu_worker.py:1678 sample_tokens` → `torch inference_mode` →
+  `vllm/v1/worker/gpu/eplb_utils.py:58 wrapper` → `model_runner.py:3010 sample_tokens` →
+  `model_runner.py:2195 sample` → `spark_ds41/runner/mixin.py:2972 _spark_try_sample`
+  (`tilelang_inputs.gather_hidden_rows(hidden_states, input_batch.logits_indices)`) →
+  `spark_ds41/sampling/tilelang_inputs.py:923 gather_hidden_rows` →
+  `spark_ds41/tilelang/ced.py:635 copy_rows`
+  (`copy_rows_kernel(*copy_rows_key(dtype, tail, tail_strides, row_stride, scatter))(...)`) →
+  `<unknown>, line 0, in __tvm_ffi_ced_copy_rows` →
+  `/workspace/tilelang/3rdparty/tvm/src/runtime/cuda/cuda_module.cc:367
+  CUDAWrappedFunc::operator()` → `tvm.error.InternalError: CUDALaunch Error:
+  CUDA_ERROR_LAUNCH_FAILED`; the guard raised the fail-stop RuntimeError at
+  `spark_ds41/worker/mixin.py:1641`. The sticky face: `torch.AcceleratorError: CUDA error:
+  unspecified launch failure` and `Returning 719 (CUDA_ERROR_LAUNCH_FAILED) from
+  cuEventSynchronize` (23:32:40Z). Propagation: EngineCore `core.py:1996` "Worker failed with
+  error 'Engram…'" → APIServer `async_llm.py:1123` `EngineDeadError`. The traceback is dumped
+  twice (L428–455 and L502–529).
+- **no Xid anywhere:** explicit MARK_BEGIN/MARK_END kernel-journal sweep on all four nodes —
+  genuinely no Xid 43 (or any Xid) for this death. Death #1 carried Xid 43 on rank 0,
+  channel `0x00000002`, 5 s before its container exit. Same sticky-719 class, different face: a
+  mid-serving sampling launch fault instead of a shutdown-time detection, and it recurred
+  within ~45 min.
+- **Engram watchdog is the secondary symptom:** the fail-stop reporter (`mixin.py:286` at
+  23:32:40, `mixin.py:1640` at 23:32:42) blames the Engram readers of
+  `language_model.model.layers.1.engram.embed_tokens` and `layers.14` — "the reader is failed
+  on step 40, last published 39", "the GPU waited 0 us for the rows of Engram step 40", "the GPU
+  is blocked before the step's Engram staging", 60.0 s timeout. Read as symptom, not cause: the
+  wedged stream never reached the step's Engram staging, so the readers timed out.
+- **rank captures are not uniform at death:** the fail-stop line and traceback are captured on
+  the head (rank 0) and on workers rank 1 (`spark-6d14`) and rank 3 (`spark-6d24`), identical in
+  form at 23:32:42Z. spark-6d90 (rank 2)'s 78-line capture ends at its 23:30:18Z sink-detector
+  line with no error text — the ring went down together, but what each rank's captured log shows
+  is not uniform. Verify per rank before claiming rank-wide symptoms.
+- **mixed-TZ hazard:** the kernel journal is node-local EST, vLLM log tags are UTC, and
+  `bin/stop.sh` capture filenames are node-local EST printed with a literal `Z` by
+  `--time-style=+%Y-%m-%dT%H:%M:%SZ`. Today's captures: `20261220-180530-*` = 23:05:30Z
+  (death #1), `20261220-185750-*` = 23:57:50Z (death #2). Never read capture filenames as UTC.
+- **recovery ladder (executed, user-authorized):** `bin/stop.sh` captured all four engine logs
+  under distinct names (the death-#1 `20261220-180530-*` set untouched); skipped a second
+  `bin/`-only restart — death #2 arrived 23 min into the fresh process the previous restart
+  created, so the lane-restart-only ladder had already failed once; **head-node reboot**;
+  `site/fabric/preflight.sh` **ALL CHECKS PASS**; `bin/start.sh` worker-first; lane up on the
+  qualified `tp4-ring` shape.
+- **post-reboot gates (all green):** health battery (`Up` ranks, `/health` 200 on `:8000` and
+  `:4000`, `/v1/models` one name `spark-llm`); corruption probe through `:4000`
+  `model=spark-llm` echoed `你好🚀 ok` exactly, 0 × U+FFFD; forced tool call HTTP 200,
+  `finish_reason:"tool_calls"`, `get_weather {"city":"Tokyo"}`, id
+  `chatcmpl-tool-9d35696bafbc2c00`; GPU temps head 45 °C / spark-6d14 44 °C; serving pid
+  4038157 holding 97,465 MiB. No bench (30-min warm-up rule).
+- **upstream sweep — no applicable fix since the pin:** all 21 commits on `main` since pin
+  `585cf27c` are site/community cosmetics (merges #1444, #1446–#1451, #1453, #1454, #1460–#1462,
+  #1464, #1465); HEAD `1f9ef290` (PR #1465 merge, 2026-12-20T21:04:10Z). Zero engine commits
+  touch `tilelang/ced.py`, sampling, the Engram reader or the executor.
+- **#1458 (open, luckyjc, 2026-12-19 — strongest match):** same pin and checkpoint
+  `8108c1f477ea…`; GB10 TP2 direct, packed Engram 264-v1, 262,144 ctx; reproducible text-only
+  two-hop retrieval suite — six 16K cases HTTP 200, the first 32K case fails (step 13418 on the
+  full suite, 180 retrieval-first); "GPU waited ~30,000,024 µs for Engram rows"; Xid 43 on both
+  attempts; "unspecified CUDA launch failure at `expert_slots/cache.py:5169`" — a different
+  failing file from our `ced.py`, so the unspecified-launch-failure surface moves between
+  kernels (an async/wedged-stream surface point, not one bad kernel). Reader idle at error
+  collection; the reporter flags ext4 loop-backed NVMe scratch as possibly material;
+  `SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS` governs the reader-side direction. No fix.
+- **#1419 (open, hama-jp, 2026-12-15):** same image/kernel/driver/checkpoint, `tp3-triangle`;
+  two rank-0 stalls → Xid 43 within 7 min, long context in flight (~262K prompt, ~102K-token
+  response being generated). Event 2's fail-stop line is verbatim-identical in form to ours
+  (reader failed step 40, last published 39, 60.0 s gather timeout) plus "No available shared
+  memory broadcast block found in 60 seconds"; Xid 43 logged AFTER the fail-stop, rank 0 only,
+  channel `0x00000002` — the same channel as our death #1; workers kept running after rank-0
+  exit (the #1417 pattern). Our death #2 is that event-2 pattern minus the Xid.
+- **search sweep:** "unspecified launch failure" also hits #1036 (closed — 1107 Xid 43 in the
+  sparse-attention indexer BF16 projection; stays the watchlist row for the Xid-carrying face),
+  #1272 (open — 1120 tp3-triangle operational traps), #1337 (closed —
+  `VLLM_DS41_CED_REPLAY_WINDOW` decouples CED replay from 128-row CUDA graphs; adjacent CED
+  machinery, not a fix), #860 (closed, CopyDrafter). `copy_rows` has zero public hits — our
+  exact failing kernel is unreported. "GPU fail-stop root cause" matches only #1419. NVIDIA
+  forum pass: nothing beyond the DGX Spark/GB10 category index; the nearest adjacent report is
+  an SGLang Xid 31 MMU-fault thread (different class). The vendored
+  `upstream/docs/recovery.md` kernel section covers the 64 KiB kernel/KHO/RTC only — there is
+  no Xid-43 or unspecified-launch-failure playbook upstream to fold in.
+- **corrections to the death-#1 entry (8371dae):** its "one-off launch fault" framing and "lane
+  restart clears it; no node reboot" are partially moot: the sticky-719 class recurred within
+  ~45 min, without Xid, mid-serving, and a lane restart alone did not prevent it. The watch
+  bullet's escalation ladder (preserve logs → node reboot) is what we executed. Read both
+  deaths as two faces of one family — Xid-carrying (our death #1, #1458 both attempts, #1419
+  event 2) and Xid-less (our death #2); the failing file moves (`ced.py` here,
+  `expert_slots/cache.py` in #1458). #1036 stays on the watchlist for the Xid face.
+- **watch:** a third face (another failing file, or Xid returning) or any post-reboot
+  recurrence → escalate to a driver-level upstream report (owner approval required to file).
+  Keep the request-type caveat: both deaths had a tool-shape request in flight at ~step 40 of a
+  fresh process — insufficient evidence for request-type specificity (attempt 3 post-reboot
+  passed the identical gate), but noted.
+- **docs:** the repo AGENTS.md staleness stands confirmed: it still says the lane is "PARKED on
+  `tp4-ring-4k`" with `SHAPE_UNQUALIFIED=1`, while `site/lane.env` verifiably says
+  `SHAPE="tp4-ring"`, `SHAPE_UNQUALIFIED=0` (qualified shape, preflight clean, 1,048,576 ctx).
+  `DEPLOY_BRANCH` (`site/lane.env` line 47) and `deployment.branch`
+  (`upstream/config/cluster.json` line 218) both verifiably say `dsv41-1214` — the declared
+  validation window (the lane.env lines 40–47 comment), the sanctioned exception, not drift.
+  Flag both to the owner rather than edit.

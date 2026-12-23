@@ -1982,3 +1982,64 @@ which every death so far has landed. First stable cycle since the deaths began.
   `585cf27c` (2026-12-14) has no applicable fix upstream (`main` at `1f9ef290`), and the
   RoCE-reader specifics have no public hits. Publishing policy (owner, 2026-12-20) stands:
   keep everything local, publish nothing, no comments on #1458/#1419.
+
+## 2026-12-23 — upstream sweep after deaths #3/#4: 1221 ships the RoCE wait raise; the death
+class is alive upstream; menu gains B2 (config knob) and D (re-vendor, deferred)
+
+Follow-up sweep (~17:30 EST; blobless temp clone re-tagged through `spark-ds41f-1221`, forum
+via `curl.exe` — web tools still out). Upstream moved past the 2026-12-20 baseline
+(`1f9ef290`): `main` tip is now `c95561a0`, and **`spark-ds41f-1221` (candidate-87) was
+promoted 2026-12-21 11:12:45 +0100** — a week after our pin. sparknet 0.6.0 → 0.9.4 per the
+1221 docs row; `config/cluster.json` alone diffed 390+/118− vs the pin.
+
+- **the knob our deaths died on was raised upstream:** pin
+  `585cf27c:config/cluster.json:112` = `"SPARKNET_ROCE_TIMEOUT_MS": "10000"` — the exact
+  budget deaths #3/#4 raised at ("saw nothing from rank N, HCA 0, **10.000 s**",
+  `mixin.py:286`). Upstream r13z7 `00f9055e` raises it to 60000 "for multi-rank direct weight
+  load skew", and **1221's main config ships 60000**
+  (`spark-ds41f-1221:config/cluster.json:115`). Caveat recorded: upstream's stated rationale
+  is boot-time multi-rank direct weight-load skew, not mid-serving stalls; whether a stalled
+  mid-serving rank recovers in a longer window is unproven, and our deaths continued into
+  Xid 43s that a longer wait may merely delay.
+- **death-class convergence — upstream is actively fixing this family:** #1419 (verbatim
+  fail-stop, minus Xid) is still open but two merged fixes reference it (r13z5 `1143a38b`
+  "3-part Engram timeout pause"; `0420f3bb` P0/P1/P2 blockers + affinity). #1458 (Xid 43 /
+  30 s GPU wait on packed Engram rows, ext4 loop-backed NVMe scratch hypothesis) stays open
+  with **0 comments**, TP2-only repro. Its corroboration is forum topic 391122 (12-04,
+  harald14): GB10 GPU reads of an ext4 file mapping through ATS sometimes return another
+  page's bytes when the access must fault; NVIDIA's zneill confirmed the shape (only
+  translation-resolving accesses are wrong; tmpfs/4 KiB folios clean; wrong pages hold bytes
+  of the first page of their 64 KiB block) and said "We're going to report a bug". Relevant
+  to us only if our scratch rows are ext4-file-backed MAP_SHARED reads through ATS — our
+  observed face is the RoCE reader timeout, not corruption; recorded, not claimed.
+- **the family is alive on 1221 itself:** forum 384438 post #382 (12-21 12:54, 19491841) —
+  crash report on **spark-ds41f-1221 / tp2-direct**: "(1) TP2 RoCE collective desync +
+  numerical corruption under dyn-draft7 (~100K ctx); (2) AttributeError
+  sync_lite_requests_device when mixing lite + T>0", with the same 10 s-window rank-0
+  RoCE-timeout signature in the body; Owen replied "checking" (#383). Open PRs continuing
+  the class: **#1470** (fix `sync_lite_requests_device` + TP CPU barrier after direct weight
+  load — matches #382 verbatim), **#1474** (sync TP ranks after Engram disk open), **#1466**
+  (stop surviving workers after confirmed head-container failure — the response hygiene we
+  do by hand), #1472 (TP3 DirectMesh Engram arena overwrite), #1483 (prefill layer-segment
+  starvation), #1476 (inactive-GLP stalls). Merged r13z RoCE/Engram work: `05c1ddf7`
+  (roce_wait_reduce_bf16 + preserve DirectRocePending fusion on unsteered graphs),
+  `e861b18b` (gate decode_w2_1bit_roce dead-row doorbell + forward direct_roce in
+  slot_cache), `1eb36182` (multi-stream disk Engram reader), `7e677527` (device-Engram
+  lookback / TP2 slot_cache banded deadlock).
+- **mitigation menu updated (owner pick on A/B/C still pending):**
+  - **B2 (new — config-only site patch):** raise `SPARKNET_ROCE_TIMEOUT_MS` 10000→60000 in
+    our vendored `upstream/config/cluster.json`, documented in `upstream/VENDORED-AT.md` like
+    any site mod (config is serve-time-read; no re-vendor). This is exactly the knob
+    upstream raised — upstream-aligned and cheap. Unproven for mid-serving stalls (caveat
+    above), and it delays every legitimate fail-stop 6×. Medium confidence.
+  - **D (new — re-vendor to spark-ds41f-1221, deferred):** carries the 60 s knob, the #1419
+    timeout-pause fixes and the r13z RoCE/Engram work — but 1221 already has adverse reports
+    (#382 RoCE desync + numerical corruption; #388 tp3-triangle retrieval regression vs
+    candidate-86-r1), the named fix PRs (#1470/#1474) are still open, and sparknet
+    0.6.0→0.9.4 is a major jump: full re-vendor review + rebuild + bench + gates, owner-run.
+    Watch 1221 / wait for #1470+#1474 before considering; A remains the near-term mitigation.
+  - **rejections recorded:** cherry-picking r13z commits onto the pin (the series is
+    interdependent with sparknet 0.9.4 — breaks vendored-closure hygiene); immediate
+    re-vendor today (unproven release with open crash reports).
+- publishing policy (owner, 2026-12-20) untouched by all of this: keep everything local, no
+  comments on #1458/#1419.

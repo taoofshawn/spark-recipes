@@ -1889,3 +1889,96 @@ Rollback remains `spark-ds41f:1209-o5` + the `dev` tree.
   keep everything local, publish nothing; ignore upstream fork rules unless a local rule or
   the owner explicitly countermands them. The star-the-repo rule is satisfied by the owner's
   manual star (per-user state is not verifiable from here without owner credentials).
+
+## 2026-12-23 — deaths #3 and #4: RoCE rank-0 fail-stop twice in one morning, Xid 43 on every rank; full-fleet reboot recovered; first stable cycle
+
+Two more deaths on 2026-12-23, ~64 min apart, both showing a face this family has not shown
+before: rank 0's RoCE reader fail-stop (`mixin.py:286` — the same raise site as death #2's
+Engram blame, but the cause string is the RoCE reader, "saw nothing from rank N, HCA 0,
+10.000 s"), bracketed by Xid 43s. Death #3 cleared with a warm boot; death #4 hit ~27 min
+after the lane came back and needed the first full-fleet reboot of the family. The lane
+returned clean, passed both gates, and — sampled 14:04 EST — had survived 46 min past
+API-ready with zero new Xids on all four nodes, past the 27–31-minute post-bring-up window in
+which every death so far has landed. First stable cycle since the deaths began.
+
+- **death #3 — 16:19:45Z–16:20:12Z (11:19:45–11:20:12 EST):** Xid ordering spark-6d14 first
+  (16:19:45Z), head 16:19:48Z; rank-0 RoCE fail-stop 16:19:54Z, seq **355700**
+  (`mixin.py:286`); spark-6d90 last (16:20:12Z). A warm boot cleared it.
+- **death #4 — 17:23:41Z–17:24:05Z (12:23:41–12:24:05 EST):** Xid 43 on **all four** ranks.
+  Ordering spark-6d14 first again (17:23:41Z), head 17:23:44Z, spark-6d24 17:23:49Z,
+  spark-6d90 last (17:24:05Z); rank-0 fail-stop 17:23:51Z, seq **6351** — "saw nothing from
+  rank 2, HCA 0, 10.000 s" (`mixin.py:286`). Head container `Exited(0)` ~17:28Z. Trigger
+  context: the lane had been idle since 17:21:29Z (~2 min) with the third functional probe
+  (the U+FFFD recheck) in flight; process age at death ~27 min. Same request-type caveat as
+  death #2: a probe in flight is not evidence of request-type specificity.
+- **same fail-stop reporter, different cause string:** `mixin.py:286` is the shared raise
+  site — death #2 raised there blaming Engram readers; #3/#4 raise there on the RoCE reader
+  timeout. The face now matches #1419's verbatim fail-stop (minus Xid) with #1458's Xid 43s
+  attached.
+- **seq counters reset per boot:** 355700 vs 6351 is one boot's counter vs the next's; never
+  compare RoCE seqs across deaths.
+- **death-#3 open question settled — no TileLang face:** a re-grep of
+  `20261223-115218-spark-0f0b-*.log` for `mixin.py:(286|719)|RoCE|copy_rows|tilelang_inputs`
+  hits only the `mixin.py:286` RoCE seq-355700 lines (capture lines 23359, 23394,
+  23427–23428, 23464); zero `719`/`copy_rows`/`tilelang_inputs` hits — the earlier bare-`719`
+  grep had matched numerics only. Death #3 is not the sticky-719 class.
+- **captures:** #3 → `20261223-115218-*`; #4 → `20261223-125146-*`, verified present for all
+  four ranks (head 468 lines; workers 77 lines each — boot banner + idle lines, genuinely
+  empty windows, "silent waiters"). The 0-byte spark-6d90 capture anomaly from the #3-era set
+  did not recur. `docker logs --since` is unreliable on the head, so the full head log was
+  pulled locally to `.research/death4-head-dockerlogs-20261223.log` (589 lines: fail-stop
+  L402, traceback L403–409, shutdown L560–567, last healthy L384–386). Reminder: capture
+  filenames are node-local EST with a literal "Z" — never read them as UTC.
+- **evidence tension, recorded not resolved:** rank 0's timeout names rank 2 as the silent
+  peer, yet spark-6d90's Xid lands last in both deaths and spark-6d14's lands first (also
+  first in death #1). The capture set cannot settle which rank faulted first; record both
+  observations and do not over-read the attribution string.
+- **recovery #4 — full-fleet reboot:** dmesg showed Xid 43 contexts on every GPU, and death
+  #2 proved sticky contexts survive warm restarts; spark-6d14 had never been rebooted across
+  the whole family. Under the standing authorization ("feel free and restart/reboot anything
+  you need to do to get everything healthy again"): `bin/stop.sh` first (captured
+  `20261223-125146-*` before any removal), parallel `sudo -n systemctl reboot` ×4, post-boot
+  verify (kernel `7.0.0-1019-nvidia-64k`, `kho=off`, driver 580.178.04, dmesg clean ×4),
+  `site/fabric/preflight.sh` ALL CHECKS PASS (CONTRACT_DIGEST `ebb97333…f323`; nccl-patched
+  2.30.7 SHA `8de68def…`; 23 held packages), then `bin/start.sh` — the first attempt failed
+  fail-closed on a transient spark-6d90 wireless-mgmt (`wlP9s9`) SSH blip with nothing
+  launched; the retry brought the lane up clean.
+- **lane up (fresh state, ~13:18 EST):** containers head `b179103f…`, spark-6d14 `678dfd6c…`,
+  spark-6d90 `264df3f0…`, spark-6d24 `f5f0fe58…`; warm JIT; API ready +74.1 s; memguards ×4
+  live — they are **system** units (`spark-ds41f-memguard.service`, verified via
+  `ps -o unit=`), so `systemctl --user is-active` misleadingly reports `inactive`;
+  `:8000/health` 200, `:4000/health` 200 (proxy healthy), `/v1/models` → `spark-llm`,
+  `max_model_len` 1,048,576.
+- **post-recovery gates — both pass (do not re-run without a new death):** corruption probe
+  ~13:27 EST via `:4000` (model `spark-llm`, "Reply with exactly: 你好 world 🚀 and nothing
+  else.", max_tokens 40, temp 0) → exact `\u4f60\u597d world \U0001F680`, **0 × U+FFFD**,
+  `finish_reason: stop`. Forced-tool probe ~13:29 EST (`tool_choice` → `get_weather`) →
+  clean `tool_calls` args `{"city": "Paris"}`, `finish_reason: tool_calls`, empty content
+  (normal for a forced call). The 502s / `http_code 000` in the 17:23–17:28Z window were the
+  death itself, not gate failures.
+- **first stable cycle (sampled 14:04 EST, 46 min post API-ready):** all four nodes booted
+  12:57 EST (`uptime -s`), **0 Xids since boot** on every node (each kernel journal holds
+  only the NVRM module-load line), memguards ×4 live, proxy + engine healthy. Deaths #3 and
+  #4 both landed 27–31 min after their lane's bring-up; this cycle has passed that window
+  untouched.
+- **watch:** (1) mitigation menu still pending with the owner — A) watchdog/restart ladder
+  (recommended), B) typed `cluster.json` `ced` replay-window shrink (weak; the env-var form
+  is forbidden and the 128-token floor equals the default, so the window is raise-only),
+  C) context/seq caps (weak); the dead ends stay dead (drafts-disable — gather is
+  pre-drafter; engram env is detection-only; shape rollback is shape-independent). (2)
+  spark-6d90's wireless mgmt NIC (`wlP9s9`) flaked twice today (post-reboot SSH blips; the
+  wired `enP7s7` is still down). (3) spark-6d14 appears in all four deaths (first Xid in
+  #1/#3/#4) and was rebooted for the first time today — watch whether the family recurs
+  post-reboot before reading more into that.
+- **docs (flag, never edit):** the repo-root AGENTS.md is stale — it says the lane is PARKED
+  on `tp4-ring-4k` / `SHAPE_UNQUALIFIED=1` / 10.5 GiB KV, while `site/lane.env` verifiably
+  says `SHAPE="tp4-ring"`, `SHAPE_UNQUALIFIED=0` and the live KV is 16.5 GiB; it also says
+  `deployment.branch` is `main` while the declared validation window runs `dsv41-1214`
+  (`site/lane.env` line 47 and `cluster.json` line 218 agree). Node checkouts sit detached
+  at `e25c79b`, an older tip of `dsv41-1214` from their last `cluster sync` — newer branch
+  commits are workstation-side, serving is unaffected, and node trees stay pristine.
+- **upstream — nothing new since the pin:** the RoCE fail-stop face matches #1419 (verbatim
+  fail-stop, minus Xid) and the Xid 43s match #1458; per the 2026-12-20 sweep the pin
+  `585cf27c` (2026-12-14) has no applicable fix upstream (`main` at `1f9ef290`), and the
+  RoCE-reader specifics have no public hits. Publishing policy (owner, 2026-12-20) stands:
+  keep everything local, publish nothing, no comments on #1458/#1419.

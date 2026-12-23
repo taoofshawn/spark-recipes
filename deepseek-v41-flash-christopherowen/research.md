@@ -2043,3 +2043,25 @@ promoted 2026-12-21 11:12:45 +0100** — a week after our pin. sparknet 0.6.0 �
     re-vendor today (unproven release with open crash reports).
 - publishing policy (owner, 2026-12-20) untouched by all of this: keep everything local, no
   comments on #1458/#1419.
+
+## 2026-12-23 — death #5: same fail-stop family (rank 0 saw nothing from rank 2, 10 s) with
+simultaneous Xid 43 on all four ranks; lane stopped, captured and re-up
+
+- **timeline:** booted 12:57 EST; death at **17:40:26–17:40:39 EST** (vLLM tags 22:40 UTC) —
+  ~4h43m uptime, by far the longest survivor (#3/#4 landed 27–31 min after bring-up, so the
+  family is **not** confined to the post-boot window). Detected at 17:53 by the scheduled
+  spot-check: proxy :4000 → 502, engine :8000 → 000, `XIDS=1` on all four journals.
+- **root cause (rank-0 log, `mixin.py:286`):** "RoCE collective on rank 0 saw nothing from
+  **rank 2**, HCA 0, for 10.000 s (timeout 10 s) at sequence 741149; the GPU was stopped
+  there" — identical family to #3/#4; the silent rank varies (rank 2 this time).
+- **the whole ring went down together:** Xid 43 on all four GPUs within ~13 s of the
+  fail-stop (0f0b/6d14/6d24 at 17:40:26, 6d90 at 17:40:39), channel `0x00000002`, pid
+  `VLLM::Worker` on every node — not a head-then-workers cascade. Rank 0's container had
+  already exited on its own; worker containers hung "Up" until the stop.
+- **teardown (standing authorization):** `bin/stop.sh` 17:55:56 EST — captured
+  `logs/20261223-175556-*` (spark-0f0b 2079 / 6d14 80 / 6d90 263 / 6d24 80 lines), delegated
+  to upstream cluster stop (memguards stopped too), verified no containers remain. Node
+  trees untouched. Lane re-up followed the same day.
+- **menu impact:** none of A/B2/D would have *prevented* this stall; the 60 s knob (B2/D)
+  would only widen the window before the same fail-stop, and whether rank 2 recovers by
+  60 s is unproven. Menu and recommendation (A) stand.

@@ -3,38 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import ast
-import concurrent.futures
-import fcntl
-import functools
-import hashlib
-import json
-import os
-import random
-import re
-import shlex
-import shutil
-import signal
-import socket
-import subprocess
 import sys
-import sysconfig
-import tempfile
-import threading
-import time
-import urllib.request
-import uuid
 from pathlib import Path
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLUSTER_CONFIG = "config/cluster.json"
 sys.path.insert(0, str(ROOT / "scripts"))
-import source_labels
-import kernel_backend
-import kernel_readiness
-import topology
 import recipe as cluster_recipe
 
 from .config import *  # noqa: F401,F403
@@ -154,8 +129,17 @@ def parser() -> argparse.ArgumentParser:
     cluster_stop = cluster_commands.add_parser(
         "stop", help="stop the exact promoted container on every node"
     )
-    cluster_stop.add_argument(
+    stop_mode = cluster_stop.add_mutually_exclusive_group()
+    stop_mode.add_argument(
         "--remove", action="store_true", help="remove stopped containers as well"
+    )
+    stop_mode.add_argument(
+        "--orphaned", action="store_true",
+        help="stop only surviving workers of a confirmed failed head, keeping all containers",
+    )
+    stop_mode.add_argument(
+        "--watch-orphans", action="store_true",
+        help="with --apply, watch one healthy launch in the foreground and clean up on a confirmed head crash",
     )
     cluster_stop.add_argument(
         "--apply", action="store_true", help="perform the planned coordinated stop"

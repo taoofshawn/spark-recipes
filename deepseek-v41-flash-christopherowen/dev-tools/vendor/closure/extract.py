@@ -49,6 +49,10 @@ TREES = [
     "scripts",
     "spark_ds41f",
     "experiments/2026-09-29-determinism",  # sonar.py hard-codes it for `sonar mixed`
+    # 1221: the lock's patch series moved into this experiment dir, doctor validates the
+    # lock's `source_manifest` there, the 1221 suites' `cluster_config` points at its
+    # tp4-dev.json, and packages/spark_ds41 tests read its vllm series.
+    "experiments/2026-12-18-tilelang-prefill",
 ]
 ROOTS = ["upstreams.lock.json", "pyproject.toml", "LICENSE", ".gitignore", ".gitattributes",
          ".dockerignore"]

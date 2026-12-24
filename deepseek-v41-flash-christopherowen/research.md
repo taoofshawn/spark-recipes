@@ -2065,3 +2065,65 @@ simultaneous Xid 43 on all four ranks; lane stopped, captured and re-up
 - **menu impact:** none of A/B2/D would have *prevented* this stall; the 60 s knob (B2/D)
   would only widen the window before the same fail-stop, and whether rank 2 recovers by
   60 s is unproven. Menu and recommendation (A) stand.
+
+## 2026-12-23 — re-vendor to spark-ds41f-1221
+
+**Decision.** Owner directive: re-vendor to the 1221 release now. This supersedes the earlier
+"immediate re-vendor rejected" note above (that note weighed the missing bench receipts; 1221
+ships its own `2026-12-21-spark-ds41f-1221-tp4` suites, so the shape is bench-qualified by
+upstream's own runs and this site's receipt re-measures on the first lane run — **no bench
+numbers of ours in this entry; point at the suite manifests**).
+
+**Pin.** `spark-ds41f-1221` = commit `4167330a5ed427130c5c40873842bafc83b9b189` (268 commits
+over `585cf27c..4167330a5`). Tag `2c3ad0c7` is annotated but its message is EMPTY — the release
+notes live in the pin commit's message (`git log -1 4167330a5`); they are also not on the
+Releases API. Highlights: #1407 default, vLLM 0.35 + 44-patch series, a new `docs/love` page,
+lite/ultra/draft_quantization variants, moe grid 4. Weights unchanged: the 1214 checkpoint
+(`8108c1f4`) is still what serves. O5 stays retired — upstream's own since 1214; the 4 appliers
+ran; never invent `packages/` edits.
+
+**Closure.** 1,229 files from the pin; appliers edited 3 and added 2 (+1 re-vendor record =
+`VENDORED-AT.md`) → 1,226 byte-identical / 1,232 tracked; 130 executables (set via
+`git update-index --chmod=+x` from `executables.txt` — `core.filemode=false` on /mnt/c).
+`check-pin.py` PASSED; byte-identity holds with only CR bytes differing on 4 PNGs + 4
+re-rendered CSVs (`.gitattributes` `* -text` is load-bearing).
+
+**experiments-dir fix.** The closure references patch series across directories: the vLLM
+series lives in `experiments/2026-12-18-tilelang-prefill/vllm/`; TileLang is 21 = 8 local
+`0014`–`0021` + 13 relative paths into
+`../../2026-10-26-spark-ds41f-candidate/{1107,candidate-77,candidate-83}/tilelang/`. The extract
+step needed an experiments-dir fix because series patches point outside their own directory.
+Series counts are ground truth — vLLM 44, TileLang 21, sparknet 5, nccl 4; **always `cat` a
+series before counting** ("20" for TileLang is wrong).
+
+**cluster.json deltas (site layer vs the release's own profile; README carries the full 34-leaf
+account):** RoCE timeout default is now 60 s (upstream adopted the knob from this lane's death-#5
+menu); `glp` is re-introduced at profile level (the community
+`msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` vector) with nested `"glp": false`
+flags — we keep the block absent (a divergence again); `tp4-ring-4k` is dropped from the
+upstream profile and our 12-leaf rollback block re-adds it; `upstreams_config` is structurally
+absent at 1221; `GID_INDEX` is a no-op via `site-values.py` L85 pop (we pin none); shapes carry
+their own `copy_drafts_max_drafts` (30/30/23/15). **`cluster-diff.txt` (871 lines) is the
+served-1214-vs-served-1221 diff, NOT the site-delta** — never use it as the site-delta source.
+
+**Verify lessons (keep for the next re-vendor):**
+- `verify-vendor.sh` scope-git-checks are non-idempotent — run once per tree, never re-run
+  after edits.
+- `doctor` has a source-manifest gap: it does not validate the cross-directory series; check
+  the series manually.
+- NEVER run `verify-vendor.sh` against a /mnt/c copy — DrvFs census artifacts; the census must
+  run on the WSL-filesystem copy. Anything needing fcntl runs in WSL `Ubuntu`, never Windows
+  Python.
+- Shell-variable losses (×2) and wsl.exe quote-stripping (×3): no shell variables or `$` refs
+  inside `bash -lc '…'` through pwsh→wsl.exe — literal absolute paths only.
+- Appliers are two-pass and non-idempotent — they already ran for this re-vendor; never re-run.
+- pycache-from-render contamination: the rendered tree picked up `.pyc` caches — strip before
+  the census.
+- `/tmp` is not durable (×2) — scratch only in `.research/`.
+- sources = 42 at this release (a stale count said 43).
+
+**Serving record.** `site/lane.env`: PIN `4167330a5…`, PIN_TAG `spark-ds41f-1221`, IMAGE
+`spark-ds41f:1221`, benchmark_reference `2026-12-21-spark-ds41f-1221-tp4`, five EXPECTED_LABELS
+(`spark_ds41` = `52cdb543…`). Rollback image `spark-ds41f:1214`. Deployment branch stays
+`dsv41-1214` through validation; the flip-back to `main` happens before owner promotion. Node
+deploy + bring-up + validation follow this commit.

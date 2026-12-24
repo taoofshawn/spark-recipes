@@ -3,38 +3,22 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import concurrent.futures
-import fcntl
-import functools
-import hashlib
 import json
-import os
-import random
 import re
 import shlex
-import shutil
-import signal
 import socket
 import subprocess
 import sys
-import sysconfig
 import tempfile
-import threading
 import time
-import urllib.request
-import uuid
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLUSTER_CONFIG = "config/cluster.json"
 sys.path.insert(0, str(ROOT / "scripts"))
-import source_labels
-import kernel_backend
 import kernel_readiness
-import topology
 import recipe as cluster_recipe
 
 from .config import *  # noqa: F401,F403
@@ -429,6 +413,7 @@ def node_runtime_problems(
         problems.append(f"{node['name']}: {mode} mount source is unavailable: {source}{hint}")
     problems.extend(node_model_problems(cluster, nodes, node))
     problems.extend(node_glp_problems(cluster, nodes, node))
+    problems.extend(node_lora_problems(cluster, nodes, node))
     image = run_ssh(
         nodes,
         node,
@@ -869,12 +854,18 @@ STARTUP_REPORT_SECONDS = 60
 
 
 def startup_progress(nodes: dict, head: dict, name: str, elapsed: int) -> str:
-    """One line for a start that is still running: the time so far and the head rank's
+    """One line for a start that is still running: the time so far, optional live host
+    MemAvailable (so silent NVMe slot packing shows live progress), and the head rank's
     latest log line, so a long kernel compilation does not read as a hang."""
     logs = run_ssh(nodes, head, "docker", "logs", "--tail", "1", name)
     lines = (logs.stdout or logs.stderr).strip().splitlines()
     latest = lines[-1].strip()[:160] if lines else "no log line yet"
-    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}: {latest}"
+    mem_note = ""
+    if nodes.get("nodes"):
+        mem = run_ssh(nodes, head, "awk", "/^MemAvailable:/{printf \"%.1f GiB\", $2/1048576}", "/proc/meminfo")
+        if mem.returncode == 0 and mem.stdout.strip():
+            mem_note = f" (MemAvailable {mem.stdout.strip()})"
+    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}{mem_note}: {latest}"
 
 
 def wait_for_api(cluster: dict, nodes: dict) -> None:
@@ -1089,6 +1080,7 @@ def restore_containers(
 # The label naming the profile a container was started from, so a later plan can show
 # the live engine's own profile and the command that stops it.
 PROFILE_LABEL = "spark.cluster-config"
+LAUNCH_LABEL = "spark.launch-id"
 # What "the engine's shape" means: a start that changes any of these is a different
 # deployment, not a restart.
 SHAPE_FLAGS = (("nodes", "--nnodes"), ("tp", "--tensor-parallel-size"),
@@ -1186,10 +1178,11 @@ def start_refusal(live: dict | None, planned: dict[str, str | None], change_shap
     return None
 
 
-def launch_command(cluster: dict, node: dict, config_relative: str) -> list[str]:
-    """The rank's docker run, labelled with the profile it was started from."""
+def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: str = "LAUNCH_ID") -> list[str]:
+    """All ranks in one coordinated start share a launch ID, including the head."""
     command = rendered_docker_command(cluster, node)
-    return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}", *command[5:]]
+    return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}",
+            "--label", f"{LAUNCH_LABEL}={launch_id}", *command[5:]]
 
 
 def command_cluster_start(args: argparse.Namespace) -> int:
@@ -1235,8 +1228,10 @@ def command_cluster_start(args: argparse.Namespace) -> int:
             print(f"--apply would refuse: {refusal}")
         if unreachable is None:
             cluster, glp_warnings = without_missing_glp(cluster, nodes)
-            findings = [*glp_warnings, *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
-                                                       cluster_config=config_relative)]
+            cluster, lora_warnings = without_missing_lora(cluster, nodes)
+            findings = [*glp_warnings, *lora_warnings,
+                        *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
+                                        cluster_config=config_relative)]
             print("preflight: " + ("--apply would refuse:" if split_findings(findings)[0] else "clean"))
             report_start_findings(findings, config_relative, sys.stdout)
         print("plan only; pass --apply to start the cluster (--verbose prints each docker command)")
@@ -1245,11 +1240,13 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         print(f"ERROR: {refusal}", file=sys.stderr)
         return 1
 
-    # From here the profile is the one this site can serve: without its glp block
-    # when a node lacks that optional artifact.
+    # From here the profile is the one this site can serve: without its glp or lora
+    # block when a node lacks that optional artifact.
     cluster, glp_warnings = without_missing_glp(cluster, nodes)
-    findings = [*glp_warnings, *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
-                                               cluster_config=config_relative)]
+    cluster, lora_warnings = without_missing_lora(cluster, nodes)
+    findings = [*glp_warnings, *lora_warnings,
+                *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
+                                cluster_config=config_relative)]
     if not report_start_findings(findings, config_relative, sys.stderr):
         record_operation_failure(args, "preflight")
         return 1
@@ -1311,6 +1308,8 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         stage = "launch"
         if defragment_before_start(cluster):
             defragment_buddy_memory(nodes, order)
+        launch_id = uuid.uuid4().hex
+
         def launch_node(node: dict) -> tuple[dict | None, str | None, str | None]:
             start_memguard(cluster, nodes, node, "startup", prelaunch=True)
             if not memguard_is_active(cluster, nodes, node):
@@ -1320,7 +1319,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
                     f"{node['name']}: pre-armed startup memguard is not active; "
                     "refusing launch",
                 )
-            result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative))
+            result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
             if result.returncode:
                 detail = result.stderr.strip() or result.stdout.strip()
                 return None, None, (
@@ -1397,6 +1396,9 @@ def command_cluster_start(args: argparse.Namespace) -> int:
 def command_cluster_stop(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, _ = configuration(args)
+    if getattr(args, "orphaned", False) or getattr(args, "watch_orphans", False):
+        from .orphan_workers import cleanup
+        return cleanup(args, cluster, nodes)
     name = cluster["container"]["name"]
     action = "stop and remove" if args.remove else "stop"
     covered = engine_shape(expected_command(cluster, head_node(nodes)))["nodes"]

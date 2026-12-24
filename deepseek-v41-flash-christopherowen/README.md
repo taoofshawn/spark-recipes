@@ -135,7 +135,7 @@ fix needs no site file.
 
 | setting (ours vs upstream) | why ours differs |
 |---|---|
-| `deployment.path`, `.repository` and `.branch` — where the nodes keep this checkout, from which URL, and which branch a deployable commit must be on. Ours: this repository, the app one level down at `…/deepseek-v41-flash-christopherowen/upstream`, branch `dsv41-1214` during the current validation window (`main` at rest). Upstream: its own repository at `~/projects/spark-ds41f`, branch `main`. | This is how the vendored tree is deployed and updated, and it is the repository the nodes already pull from. `cluster sync` accepts only a commit reachable from that branch and `bin/start.sh` refuses a checkout on another branch, so the branch is the deploy gate rather than a serve input — it appears in no rendered launch. A two-line flip-back commit returns both values to `main` before promotion. |
+| `deployment.path`, `.repository` and `.branch` — where the nodes keep this checkout, from which URL, and which branch a deployable commit must be on. Ours: this repository, the app one level down at `…/deepseek-v41-flash-christopherowen/upstream`, branch `dev`. Upstream: its own repository at `~/projects/spark-ds41f`, branch `main`. | This is how the vendored tree is deployed and updated, and it is the repository the nodes already pull from. `cluster sync` accepts only a commit reachable from that branch and `bin/start.sh` refuses a checkout on another branch, so the branch is the deploy gate rather than a serve input — it appears in no rendered launch. A two-line flip-back commit returns both values to `main` before promotion. |
 | `distributed.master_addr` and `.master_port` — the address and port the four engine processes use to find each other at start-up. Ours: `10.69.43.170:29520`, the head node's management address. Upstream: `10.0.1.71:9999`, a documentation address on a different subnet. | It has to be reachable on this network. It is also one of the values the `set{}` feature could hold later (R2). |
 | `environment.GLOO_SOCKET_IFNAME`, `environment.TP_SOCKET_IFNAME` and `shapes.tp4-ring.environment.NCCL_SOCKET_IFNAME` — the interface the bootstrapping sockets bind to. Ours: `wlP9s9`, the wireless link this cluster is managed over. Upstream: `enP7s7`, a wired port. | The wired management port is physically down at this location. This affects only the control-plane sockets; the GPUDirect/RoCE traffic uses the ConnectX-7 ports named elsewhere. |
 | `shapes.tp4-ring.nodes_config` — which node map the ring shape reads. Ours: `config/nodes-ring4.json`. Upstream: `config/nodes-ring4.local.json`. | A consequence of O1: upstream's filename cannot be committed. |
@@ -239,8 +239,8 @@ All commands run **on the head node**, from this recipe's directory in the nodes
 `config/cluster.json` `deployment.branch` must name the same branch, and the checkout must be on
 it: `cluster sync` refuses a commit that is not reachable from `origin/<that branch>`, and
 `bin/start.sh` refuses to launch from another branch or from a checkout with tracked
-modifications. It is `main` at rest and **`dsv41-1214` for the current validation window**; a
-flip-back commit returns both values to `main` before the promotion, so the promoted tree — and
+modifications. It is **`dev` for the current sparks deployment**; `main` remains the promoted
+branch. A flip-back commit returns both values to `main` before the promotion, so the promoted tree — and
 therefore the nodes' `main` — carry the deployed recipe.
 
 **`./bin/start.sh`** first runs `bin/guard.sh`, which asks each node whether anything else is

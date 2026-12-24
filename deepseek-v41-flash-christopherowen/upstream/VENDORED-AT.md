@@ -111,13 +111,13 @@ block**, so our re-add is what keeps the rollback available
 (`RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30`). The base `tp4-ring` keeps
 `speculative.copy_drafts_max_drafts: 30` — the value our rollback override already used — so
 #1391's KV padding no longer applies to either shape; the override stays in the rollback block
-because it documents the shape's own sizing. The validation window runs the nodes off
-**`dsv41-1214`** (`deployment.branch` and `site/lane.env` `DEPLOY_BRANCH` agree), and the
-flip-back to `main` precedes promotion. Reproduce the tree with:
+because it documents the shape's own sizing. The sparks run off **`dev`**
+(`deployment.branch` and `site/lane.env` `DEPLOY_BRANCH` agree), and the flip-back to `main`
+precedes promotion. Reproduce the tree with:
 
 ```bash
-RECIPE_DEPLOY_BRANCH=dsv41-1214 python3 site-values.py config/cluster.json
-RECIPE_DEPLOY_BRANCH=dsv41-1214 RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30 \
+RECIPE_DEPLOY_BRANCH=dev python3 site-values.py config/cluster.json
+RECIPE_DEPLOY_BRANCH=dev RECIPE_SHAPE=tp4-ring-4k RECIPE_COPY_DRAFTS=30 \
     python3 site-values.py config/cluster.json      # adds the rollback block, then re-run the first
 ```
 

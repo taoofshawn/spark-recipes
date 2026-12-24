@@ -5,8 +5,9 @@
   the release notes are the pin commit's message) → commit
   `4167330a5ed427130c5c40873842bafc83b9b189`
 - **vendored:** 2026-12-23, closure-only (**1,229** files from the 1221 closure and the trees the
-  build reads; the site layer edits 3 of them and adds 2, so 1,226 are byte-identical to the pin
-  and **1,232 tracked files** carry this record).
+  build reads; the site layer edits 3 of them and adds the rest, so 1,226 are byte-identical to
+  the pin and **1,237 tracked files** carry this record — that includes the five files of the
+  temporary SparkNet experiment added 2026-12-24).
   `.git` stripped; this tree is a subdirectory of `spark-recipes`, so `deployment.repository` is
   *this* repo and `deployment.path` is
   `{home}/code/spark-recipes/deepseek-v41-flash-christopherowen/upstream`.
@@ -62,12 +63,13 @@ Size ≈ 510 GB per node.
 |---|---|
 | `spark_ds41f/` (the CLI), `bin/`, `scripts/`, `docker/`, `config/`, `releases/`, `requirements/`, `upstreams.lock.json`, `pyproject.toml`, `LICENSE`, root `*.md`, `.gitignore`, `.gitattributes`, `.dockerignore` | the tool, build inputs, the Dockerfile, the release lock |
 | `packages/` — the `spark_ds41` runtime wheel source | `build prepare` exports it as a build context and `build image` installs it; the image's `spark_ds41.tree` label is its digest |
-| `patches/` + the experiment series (**44 vLLM + 21 TileLang + 4 NCCL + 5 sparknet** patches, 74 patches + 4 series files) | `build prepare` applies them and refuses a missing patch. The vLLM and sparknet series live in `experiments/2026-12-18-tilelang-prefill/{vllm,sparknet}/`; the TileLang series references 13 of its patches under `experiments/2026-10-26-spark-ds41f-candidate/{1107,candidate-77,candidate-83}/tilelang/` — relative paths, load-bearing |
+| `patches/` + the experiment series (**44 vLLM + 21 TileLang + 4 NCCL + 8 sparknet** patches, 77 patches + 5 series files) | `build prepare` applies them and refuses a missing patch. The vLLM series lives in `experiments/2026-12-18-tilelang-prefill/vllm/`; sparknet is that directory's 5-patch series plus the site's temporary 3-patch series under `experiments/2026-12-24-site-sparknet-stability/`; the TileLang series references 13 of its patches under `experiments/2026-10-26-spark-ds41f-candidate/{1107,candidate-77,candidate-83}/tilelang/` — relative paths, load-bearing |
 | `manifests/sources/` (**42** manifests, newest `2026-12-21-spark-ds41f-1221-source.json`), `manifests/suites/2026-12-21-spark-ds41f-1221-tp4{,-c32,-sampled,-single-stream}` | `build prepare --lock`, the qualified-shape identity (`tp4-ring`'s `benchmark_reference`), and the release's own suites |
 | `releases/` (all eight profiles retained, `spark-ds41f-1221/` newest) | the release lock and cluster profile the build reads |
 | `experiments/2026-09-29-determinism/` | `sonar.py` hard-codes it for `sonar mixed`; keeps the `bench --suite` menu working |
 | `experiments/2026-10-26-spark-ds41f-candidate/{1107,candidate-77,candidate-83}/` | the TileLang series resolves 13 patches from here (see the patches row) |
 | `experiments/2026-12-18-tilelang-prefill/{vllm,tilelang,sparknet}/` | the vLLM (44), TileLang local (`0014`–`0021`) and sparknet (5) patch series |
+| `experiments/2026-12-24-site-sparknet-stability/` | the site's temporary series: 1221 sparknet plus candidate-89's 0006/0007/0010 (3 patches, 1 series, README) |
 | `docs/` (including `model-watch.md` and the new `love/` page), `host/kernel-memory/`, `host/recovery/` | cited by this recipe's docs; `scripts/configure-swap` and `scripts/host-recovery` install them at serve time |
 
 **Not vendored:** bench receipts under `experiments/**/{runs,receipts,results}` and the matrix
@@ -91,6 +93,31 @@ they run against is `../dev-tools/vendor/closure/` — see `../dev-tools/vendor/
 **Retired:** O5 (PR #1389) — merged upstream at 1214 and still merged; no site file under
 `packages/` moves any label. The 1209-era O5 re-apply recipe is history, recorded in
 `research.md`.
+
+### Temporary site patch — SparkNet stability (2026-12-24)
+
+The lane pins `spark-ds41f-1221` but runs with three SparkNet patches from upstream
+`candidate-89` (`experiments/2026-12-24-site-sparknet-stability/README.md`) — the fixes upstream
+closed issue [#1490](https://github.com/christopherowen/spark-ds41f/issues/1490) with:
+
+- `0006` (`a82b5c9e`, dgx-spark-networking#15) — `DirectMesh` honors `SPARKNET_ROCE_TIMEOUT_MS`;
+  it had been fixed at 10 s while the config said 60 s.
+- `0007` (`5d3e0bfe`, #16) — the ring4 relay uses a bounded idle wait under host wake; it had
+  slept on an untimed futex, so a late rank's data was never forwarded and the allgather timed out.
+- `0010` (`719f2734`) — a failed DirectMesh worker releases every queued GPU wait, so the step
+  raises instead of hanging. The C hunk is kept; the two test hunks are omitted because they
+  depend on the skipped 0008/0009 tests.
+
+The site series is `experiments/2026-12-24-site-sparknet-stability/sparknet/series`
+(`include ../../2026-12-18-tilelang-prefill/sparknet/series` + the three patches). The active
+source-manifest and root-lock sparknet records point at it: `patch_count` 8,
+`patchset_sha256` `62858431e4728575f4052690e09098fd7c15cb91341b8e588db5cfd961fbc5b8`,
+`patch_head` `6bde8c24685b9faff90ac072bd548c76bca4bf27`, `expected_tree`
+`4e83dcdd5ba23938f4c57791447257a20ed16a16`. `container.image` and `site/lane.env` `IMAGE` are
+`spark-ds41f:1221-sparknet-stability`; `container.expected_labels` and `site/lane.env`
+`EXPECTED_LABELS` carry that sparknet tree and the other four 1221 labels unchanged. Not taken:
+candidate-89's 0008/0009/0011/0012 and the candidate-88 vLLM/TileLang/spark_ds41 moves — a full
+re-vendor is the path when an official release carries them.
 
 `config/cluster.json` is also rewritten for this site. It is a **site file**, not a patch: the
 release lock lives in `releases/spark-ds41f-1221/cluster.json` and is untouched. Against that

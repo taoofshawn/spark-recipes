@@ -84,13 +84,13 @@
       "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
-      "role": "sparknet 0.9.4 + 5 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
-      "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
-      "expected_tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
-      "patch_head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
-      "patch_count": 5,
-      "patchset_sha256": "1b20319ae609ad306dd2879aa94974a1cec866554070bd658e5cacbb67dd8ba3",
-      "tree": "252987a9963576dc3f83dd6deb49fadb2b75361b"
+      "role": "sparknet 0.9.4 + 8 patches (1221's five plus candidate-89's DirectMesh timeout, ring4 relay wake and failed-worker wait release; site-temporary 2026-12-24)",
+      "patch_series": "experiments/2026-12-24-site-sparknet-stability/sparknet/series",
+      "expected_tree": "4e83dcdd5ba23938f4c57791447257a20ed16a16",
+      "patch_head": "6bde8c24685b9faff90ac072bd548c76bca4bf27",
+      "patch_count": 8,
+      "patchset_sha256": "62858431e4728575f4052690e09098fd7c15cb91341b8e588db5cfd961fbc5b8",
+      "tree": "4e83dcdd5ba23938f4c57791447257a20ed16a16"
     }
   },
   "references": {
@@ -401,5 +401,5 @@
     }
   },
   "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
-  "updated_at": "2026-12-18"
+  "updated_at": "2026-12-24"
 }

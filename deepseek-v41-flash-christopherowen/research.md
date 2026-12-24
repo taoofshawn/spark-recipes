@@ -2127,3 +2127,70 @@ served-1214-vs-served-1221 diff, NOT the site-delta** — never use it as the si
 (`spark_ds41` = `52cdb543…`). Rollback image `spark-ds41f:1214`. Deployment branch stays
 `dsv41-1214` through validation; the flip-back to `main` happens before owner promotion. Node
 deploy + bring-up + validation follow this commit.
+
+## 2026-12-24 — spark-ds41f-1221 deployed and serving: distribute, three bring-up attempts, gate receipts
+
+**Distribute.** Image `spark-ds41f:1221` built in 528 s (`sha256:3bf4ba85…604341`) and
+SHA-verified on all four nodes. The distribute tool retired: pushes went per-leg by hand —
+6d24 direct (~15 min), 6d90 via the 6d24 ProxyJump route (~9 min). Never run two bulk streams
+at once; the direct-air path is dead. Lane pin `8f814dc` ("dsv41: re-vendor to
+spark-ds41f-1221") pushed on `dsv41-1214`.
+
+**WLAN ledger (mgmt NIC `wlP9s9`), the day's four flaps.** #1 ~04:56 EST transient; #2
+~07:07–08:12 EST outage; #3 ~09:44Z (14:44 EST) during `cluster sync` — self-healed; #4 10:02
+EST — killed attempt#2 mid-NCCL-bootstrap. Control traffic rides the mgmt WLAN; the QSFP fabric
+is unaffected. **6d90 WLAN instability is a pre-existing site risk, not a re-vendor regression.**
+du-probe of `/var/lib/docker` was a dead end (non-root, and bulk streaming head→6d90 direct also
+dead) — the working monitor is `/proc/net/dev` RX-delta per leg.
+
+**Ops lessons this round.** Detached remotes need full fd redirect (`nohup … < /dev/null` or the
+SSH call hangs on the held tty); kill the head-side WRITER pid, never the workstation job wrapper;
+the poller's `tail | grep` silently missed the readiness line — grep the whole log; nested
+`docker images --format` quoting through ssh-in-ssh does not survive — avoid `--format` there;
+every attempt writes a FRESH log name (`start-1221.log` is attempt#3's, never overwrite);
+`/tmp` is not durable (again).
+
+**`cluster start` does NOT auto-sync workers — standalone `cluster sync --apply` is required**
+(confirmed twice now). Attempt#1 died in preflight on exactly this: worker HEADs at `e25c79b`
+vs lane pin `8f814dc`; the standalone sync fixed it. Passing preflight ⇒ boot may still fail —
+budget real attempts.
+
+**Attempt#2 (failed, root-caused, clean rollback).** Preflight passed; startup memguards
+pre-armed fail-closed (5 GiB / 0.25 s before launch); launch skew across ranks; the optional
+LoRA TinyERC2 adapter WARN'd and was ultra-refused (expected, optional). Rank 1 (6d14)
+exited(1) at 249 s. Root cause: WLAN flap #4 on 6d90 during NCCL bootstrap —
+`socketProgress: Connection closed by remote peer spark-6d90-wifi`. Failure bundle:
+`results/private/failed-starts/20261224T150237Z-cec2uzbn/rank-{0..3}.log` (privacy rule: share
+only spark-report lines + redacted description, never raw private-log contents). Rollback was
+clean; retried after the link settled.
+
+**Attempt#3 (SUCCESS — serving).** Launched 10:35 EST (`bin/start.sh`, fresh log
+`/home/sdrew/start-1221.log`). `cluster ready; memory guards are active on all nodes` at
+**+1312 s (~21.9 min)** vs 1214's 894 s — the delta is first-start TileLang JIT on the fresh
+1221 cache: warm index `0 fast-loaded, 281 compiled/missed in 581.46 s`. MemAvailable ~33 GiB
+during JIT is normal; the 60-s `shm_broadcast` INFO is benign. Steady memguards (3 GiB / 2 s)
+engaged per node after readiness. Next start fast-loads; budget the JIT wave on any fresh cache.
+
+**Gate receipts (§E 5 — all pass; no benches, no warm-up run, per gate rules).**
+- `/health` 200 on BOTH `:8000` and `:4000`; proxy `/v1/models` presents `spark-llm` first, plus
+  `deepseek-v4.1-flash-lite` and two `modelperm-*` entries (observed, expected for this image).
+- `max_model_len: 1048576`; **KV cache 18,568,594 tokens → 17.71x concurrency for 1M-ctx
+  requests** (config 16.5 GiB; 1214 was 18,701,429 — close, expected).
+- **NCCL WARN count = 0** (head container, full log). **Xid == 1×4 baseline** on all four
+  nodes — every journal line is `Dec 23 17:40` (pre-existing), none today.
+- **SparkNet RoCE-only communicator of ranks (0, 1, 2, 3) on ALL FOUR ranks**
+  (`cuda_communicator.py:196`). Log-shape change: 1221 retires the 1214-era `RouteFinal` /
+  "Connected all rings" lines; the per-rank evidence is this communicator line plus zero NCCL
+  WARNs. Head `Route:` lines are vLLM API registrations, not sparknet rings — don't confuse.
+- **Engram `reused=True`, `written_bytes=0`** (`engram.py:862`; ~26.2 GB per layer-pack; host
+  cache `upstream/cache/spark-ds41f/engram-264-v1/`) — full reuse on second start.
+- **DSpark speculator captured FULL**: dspark 26/26, context-local 96/96, context 96/96, 3.41 GiB.
+- Smoke echo `你好🚀 …` → `'ok'`, **0×U+FFFD**. Forced tool call with
+  `chat_template_kwargs:{"thinking":true}` → `get_weather({"city":"Tokyo"})` exactly, reasoning
+  present. **SpecDecoding mean acceptance length 4.00 / 6.00 / 5.00 > 1** (draft acceptance
+  63.6% / 100% / 92.3%) under the smoke load.
+
+**Watchlist carried from this deploy.** Upstream issues #1470/#1474; check for a newer
+spark-ds41f release before the next window; forum thread `t384438`. Root `AGENTS.md` is stale
+(its parked-shape/rollback-kernel paragraphs no longer describe the deployed 1221 state) —
+flagged to the owner; agents never self-edit it.

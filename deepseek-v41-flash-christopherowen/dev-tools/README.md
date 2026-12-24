@@ -15,6 +15,7 @@ Moved here 2026-12-07.
 | `vendor/` | **re-vendor tooling.** `closure/` materialises the closure-only upstream tree at a pin; `appliers/` applies this site's four-file layer. Start at `vendor/README.md` before any re-pin. |
 | `wfe/` | **S1 (WFET doorbell park) work.** The gate harness, the patch derivation (`mkpatch*.py`, `wfe-body.diff`, the pristine `_roce_proxy.orig.c`), the standalone probe, the six-arm A/B runner, its analysis, and the plug-power correlation. Re-measuring the accepted −19.6 W result starts here. |
 | `notes/nccl-proxy-thread.md` | the 2026-11-30 analysis of the largest remaining engine lever (`VLLM::Worker`/NCCL proxy at 100 % of a core under load) — the open item in `research.md`. |
+| `health-probe.sh` | read-only soak probe (run on the head): container state, `:8000`/`:4000` `/health`, crash/hang signatures in the four container logs, kernel Xid count vs baseline. Exit 0 healthy / 1 unhealthy / 2 unreachable. |
 | `handoffs/` | the plans behind the current shape of the repo: why the tree is vendored (`HANDOFF-ds41f-inrepo-20261122.md`), the Phase-2 bring-up plan, the dev/prod branch reorg (P6/P7 still pending), and the spin-wait survey that led to S1. |
 
 **Rules**

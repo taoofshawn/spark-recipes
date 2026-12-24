@@ -1261,15 +1261,25 @@ this lane down.
 
 ---
 
-## Open items — the live list (updated 2026-12-09)
+## Open items — the live list (updated 2026-12-24)
 
-This is the **durable** list; nothing in it blocks the lane, and the lane is serving 1120 today.
-`.research/` is gitignored scratch holding only regenerable working data (the 1126 closure lists,
-the generated proxy sources, the superseded 1107 plan). Everything worth keeping lives in
-`dev-tools/` — the re-vendor tooling, the WFE harness, the NCCL-proxy note and the handoffs behind
-the decisions — or in this file.
+This is the **durable** list; nothing in it blocks the lane. Dated entries below are the
+receipts. The tables under "Historical snapshot" are the 2026-12-09 state carried forward; the
+current state is the table immediately below.
 
-### Recipe state — the tree is ahead of the lane
+| item | state | consequence |
+|---|---|---|
+| **serving** | `spark-ds41f:1221-sparknet-stability` on all four nodes, shape `tp4-ring`, deployed from `dev` (**declared validation window** — see the 2026-12-24 exit-criteria entry). Pin `spark-ds41f-1221` @ `4167330a5e`; the 1221 release plus site-temporary SparkNet 0006/0007/0010 (issue #1490). Rollback images `spark-ds41f:1221` and `spark-ds41f:1214` remain on every node | flip `IMAGE`/labels (+ restart) to roll back; flip `DEPLOY_BRANCH`/`deployment.branch` back to `main` and promote when the window closes |
+| **1221 re-vendor** | vendored 2026-12-23, built and serving; qualified `tp4-ring` (32 seqs, 16.5 GiB KV / 17.71×, 1221's own benchmark suites). Details and receipts in the 2026-12-23/24 entries | supersedes 1214; 1214 was the rollback until the patched image took over |
+| **temporary SparkNet series** | `experiments/2026-12-24-site-sparknet-stability/` (0006/0007/0010; patch_count 8, sparknet tree `4e83dcdd…`) | watch for a promoted `spark-ds41f-*` release carrying #1490; then remove the site folder and restore the 1221 manifest/lock/labels |
+| **F1 — delete `tp4-ring-4k` rollback** | open; the retained `tp4-ring-4k` needs `SHAPE_UNQUALIFIED=1` | delete after a settled healthy period on 64 KiB `tp4-ring` (post-promotion) |
+| **F3 — promotion** | open; blocked on soak + bench + flip-back | owner runs `dev-tools/promote-to-prod.sh`, PR → `main` |
+| **R2 `site.json` `set{}` migration** | available at this pin, deferred by choice | recipe-only change: move `master_addr`, `home`, `deployment.*` and socket names into `set{}`, then point the drift check at the resolved config |
+| **R1 un-vendor upstream subdir** | deferred | revisit only alongside a planned redeploy |
+| **H2 GPU clock cap / H3 `iommu.passthrough=1`** | H2 unproven (no A/B); H3 applied, unmeasured | H2: A/B against stock or narrow range. H3: one boot-`=0` / boot-`=1` A/B; both need a maintenance window, schedule after promotion |
+| **branch split** | `main` = filtered export (recipe + `upstream/` + `site/fabric/` + proxy); `research.md` and `site/bench/**` are **dev-only** | the divergence table in `README.md` ships on both branches; the receipts behind it exist only on `dev` |
+
+### Historical snapshot — recipe state at 2026-12-09
 
 | item | state | consequence |
 |---|---|---|
@@ -1293,8 +1303,10 @@ the decisions — or in this file.
 
 | fault | state | what we do about it |
 |---|---|---|
-| **#1356 — short prompt-logprobs request beside live decodes** (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`, then `EngineDeadError`) | **open**, no fix, no reproduction upstream; reported on 1120, `prompt_logprob.py` unchanged in 1126 so 1126 is probably exposed | keep `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint (the reporter's site returns 400 for them); never run the #1337 parity probe, whose control sends `prompt_logprobs: 0`, on a live ring. Our clients are agent-shaped and normally send none of these, which is why it has not bitten us |
-| **#1036 — XID 43 engine deaths** | **open** (16 comments, last 2026-12-05), six external sites; reports now include **1126 on 4 KiB pages** and the qualified 64 KiB shape. The newest data shows a 21 s no-step hole with the Engram row reader healthy, so the bounded waits are not the trigger | no mitigation known. Never lose the logs: `bin/stop.sh` captures all four before removing containers. A 1126 boot keeps the 1120 image as rollback. Not seen on this lane in ~2 weeks on 1120 |
+| **#1490 — silent tp4-ring DirectMesh hang** | **closed upstream 2026-12-24**, fixed in the `candidate-89` pre-release by SparkNet #15 (honor `SPARKNET_ROCE_TIMEOUT_MS`), #16 (bounded ring4 relay wait under host wake) and the failed-worker wait release. This lane carries those three patches as the site-temporary series on 1221 | remove the temp series when a promoted release carries them; see the 2026-12-24 entries |
+| **#1470 / #1474 — RoCE rank-0 fail-stop** | open; fixes merged on upstream `main` but not in a release. Deaths #3–#5 (2026-12-23) match this family | 1221 ships `SPARKNET_ROCE_TIMEOUT_MS=60000`; next re-vendor material, no action now |
+| **#1356 — short prompt-logprobs request beside live decodes** (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`, then `EngineDeadError`) | **open**, no fix, no reproduction upstream; reported on 1120, `prompt_logprob.py` unchanged through the 1221 pin so every pin since 1120 is probably exposed | keep `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint (the reporter's site returns 400 for them); never run the #1337 parity probe, whose control sends `prompt_logprobs: 0`, on a live ring. Our clients are agent-shaped and normally send none of these, which is why it has not bitten us |
+| **#1036 — XID 43 engine deaths** | **open** (16 comments, last 2026-12-05), six external sites; reports include 4 KiB and the qualified 64 KiB shape. Deaths #3–#5 on 1221 (2026-12-23) carried simultaneous all-rank Xid 43 beside the RoCE rank-0 fail-stop (#1470/#1474) | no mitigation known. Never lose the logs: `bin/stop.sh` captures all four before removing containers. Rollback images stay on the nodes |
 
 ### Engine-side, not started
 
@@ -1312,9 +1324,9 @@ the decisions — or in this file.
 
 | item | action |
 |---|---|
-| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **1209 shipped 2026-12-09 and is the pin**; the next release is not announced. No WFE wait landed upstream — theirs is the futex parking in sparknet v0.6.0, and S1 retired into it |
-| `main` since 1209 | 6 commits (tip `235d3359`), all documentation/site polish from the same day, no build or serve input. Nothing to re-pin |
-| issues **#1356** and **#1036** | both open engine-kill faults (see the table above). Re-read before any boot, bench or endpoint-probe window |
+| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **Pin is `spark-ds41f-1221`** (shipped 2026-12-21); no newer official release as of 2026-12-24. Pre-release `candidate-89` (tag `8c6383c8`) carries the #1490 SparkNet fixes; the three #1490 patches are adopted site-temporarily. If a promoted release lands, prefer re-vendor over promoting the temp series — check `releases/`, tags and #1490 before flip-back |
+| upstream `main` | ahead of pin by 248 commits at `c815a3bf` (swept 2026-12-24): the post-pin fix volume for #1470/#1474/#1490. No vendor action while the temp-patched 1221 serves; next re-vendor material |
+| issues **#1356**, **#1036**, **#1470/#1474** | open engine-kill faults (see the table above; #1490 is patched site-temporarily). Re-read before any boot, bench or endpoint-probe window |
 | **adaptive verification and quality** (forum #257, 2026-12-08) | a reporter's sampler-policy ablation on the `candidate-78`-era candidate lifts a 43-question GPQA subset when adaptive verification is off; the owner's answer (#259) is that the flag is meant to be distribution-preserving, so that is not an intended trade, and he is investigating. Our `tp4-ring-4k` inherits the base shape's `adaptive_verification_c1_concave` and `copy_drafts_max_drafts: 31` (both new at 1209), so re-run the quality probe at the cut-over and A/B `enable_adaptive_verification` if the lift reproduces |
 | 1209's own quality evidence | wide determinism bit-identical to 1120 and 1126 (0 token diffs, 0 logprob diffs; golden hashes `18d61961`/`d6568649`/`0a2dacdd`/`12fd8257`) and `tool_gate` 80/80 strict PASS on `tp4-ring` — that is the baseline this lane's cut-over gates must match, not beat |
 | forum `t384438` | read before any re-pin; external 4 KiB receipts and the next-release announcements appear there |
@@ -2375,3 +2387,41 @@ four logs; Xid count 1×4 is the pre-existing 2026-12-23 17:40 set. Lane left se
 **Watch:** `candidate-89` is a pre-release; the three SparkNet patches are a site-temporary
 adoption. Remove the site series and return `IMAGE`/labels to the official release when a
 promoted `spark-ds41f-*` release carries them (check `releases/`, the tag list and #1490).
+
+## 2026-12-24 — validation-window exit criteria; stop.sh timestamps; read-only health probe; live open-items list refreshed
+
+**State.** Lane serves `spark-ds41f:1221-sparknet-stability` on all four nodes, shape `tp4-ring`,
+deployed from `dev @ e403037` (`3040c62` and `03acb27` are receipts only). The nodes are in a
+declared validation window; before the window can close, commit the flip-back
+(`DEPLOY_BRANCH`/`deployment.branch` → `main`) and run `dev-tools/promote-to-prod.sh` (owner-run
+PR → `main`).
+
+**Exit criteria (all required before flip-back/promotion).**
+1. **Soak:** ≥8 h continuous serving under realistic load (agent-shaped requests plus periodic
+   small chats), past the 33-min death window and the 4 h 43 m worst case of the RoCE family (#5).
+2. **Clean logs:** 0 `sparknet-mesh`, 0 `No available shared memory broadcast` / `shm-timeout`,
+   0 `NCCL WARN`, 0 `EngineDeadError` in all four container logs, and no kernel Xid beyond the
+   pre-existing 1×4 (2026-12-23 17:40 set).
+3. **Health:** four containers up, steady memguards, `:8000/health` and `:4000/health` 200 at the
+   end of the soak.
+4. **Bench:** one qualified `tp4-ring` bench receipt on `spark-ds41f:1221-sparknet-stability`
+   (not run yet — bring-up rules).
+5. **Patch behavior receipt:** the `0007` `simulate` tests and a release-waits check for `0010`
+   run against the patched tree (pending; needs no image change).
+6. **No newer release supersedes it:** check `releases/`, tags and #1490; if a promoted release
+   carries the fixes, re-vendor instead of promoting the temp series.
+
+**Rollback.** Patch-introduced regression (throughput/latency/relay CPU): flip `IMAGE`/labels
+back to `spark-ds41f:1221` + restart (re-exposes #1490). #1490 recurs or worse:
+`spark-ds41f:1214` (pre-DirectMesh rollback). Both images stay on all four nodes.
+
+**Done this round (dev-only; no container restart, no node changes).**
+- `bin/stop.sh` log capture now runs `docker logs --timestamps $ctn 2>&1` remotely, so the
+  teardown artifact carries the timeline; keep a manual pre-teardown copy only when container
+  state (not just logs) must be inspected.
+- `dev-tools/health-probe.sh` — read-only probe on the head: container state per node, local
+  `:8000`/`:4000` `/health`, container-log crash/hang signatures, kernel Xid count vs baseline
+  (`XID_BASELINE`, default 1). Exit 0 healthy / 1 unhealthy / 2 unreachable. Not on the prod
+  whitelist.
+- `research.md` live open-items list refreshed to the patched 1221 state; 2026-12-09 tables kept
+  as the historical snapshot.

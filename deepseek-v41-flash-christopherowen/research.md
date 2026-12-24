@@ -2348,3 +2348,24 @@ remain on every node as rollbacks. **Not taken:** candidate-89's SparkNet 0008/0
 and the candidate-88 vLLM/TileLang/spark_ds41/package jump; that full re-vendor belongs to a
 promoted release. No bench (bring-up gate rules). Docs updated: README (image, counts, #1490),
 VENDORED-AT.md (temporary site patch, patch counts), `site/lane.env` (image + sparknet label).
+
+**Bring-up and receipts (same day).** `dev @ e403037` pulled on all four nodes; `site/fabric/preflight.sh`
+ALL CHECKS PASS (`CONTRACT_DIGEST ebb97333…f323`); guard clear; no hold. `bin/start.sh` launched the
+lane at 20:38:13Z: **API ready at +86.1s**, cluster ready +86.3s, steady memguards active on all
+four nodes. All four nodes carry the same image digest
+`sha256:4bbe1a9023d53d71e05ec8d6a8e1c68be70300112224c8b91b999f225d1bc96d` — distributed leg by
+leg (6d14 direct ended 15:10:32 EST, 6d24 direct 15:21:25, 6d90 via 6d24 ProxyJump 15:36:44;
+~10–11 min per leg). Container labels: `sparknet.tree=4e83dcdd…`, `sparknet.patch-head=6bde8c24…`;
+the other four tree labels are 1221's own; the image is `spark-ds41f:1221-sparknet-stability`.
+**Functional gates (no bench):** `:8000/health` and `:4000/health` both 200; proxy
+`/v1/models` = `spark-llm` + `deepseek-v4.1-flash-lite`, `max_model_len` 1,048,576; KV cache
+18,568,594 tokens / 17.71× (same as the 1221 bring-up); **0 `NCCL WARN`** in all four logs; Xid
+count 1×4 is the pre-existing 2026-12-23 17:40 set, none new; **0 `sparknet-mesh` /
+`No available shared memory` lines** in the boot logs. Corruption probe via :4000 returned
+`你好 world 🚀` exactly, 0×U+FFFD, `finish_reason: stop`; forced tool call returned
+`get_weather({"city": "Paris"})` (`tool_calls`, finish stop). The optional TinyERC2 LoRA
+directory is still absent (same WARN as the earlier start; flash/lite serve, ultra refused).
+
+**Watch:** `candidate-89` is a pre-release; the three SparkNet patches are a site-temporary
+adoption. Remove the site series and return `IMAGE`/labels to the official release when a
+promoted `spark-ds41f-*` release carries them (check `releases/`, the tag list and #1490).

@@ -60,7 +60,9 @@ for node in ${NODES:-}; do
       printf '[stop]   would capture %s:%s -> %s\n' "$node" "$ctn" "$out"
       continue
     fi
-    if run_on "$node" "docker logs $ctn" >"$out" 2>&1; then
+    # Merge the container's stderr on the remote side: run_on discards ssh's stderr, so the
+    # outer redirect alone drops the traceback and sparknet-mesh lines written to stderr.
+    if run_on "$node" "docker logs $ctn 2>&1" >"$out" 2>&1; then
       printf '[stop]   %s %s (%s lines)\n' "$node" "$ctn" "$(wc -l <"$out" | tr -d ' ')"
     else
       : >"$out"   # keep an empty marker so a missing log is visible, not silent

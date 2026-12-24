@@ -2267,3 +2267,84 @@ was arithmetic, not an error; the line is correct as written.
 - Reading: the RoCE rank-0 fail-stop family (deaths #3–#5) matches the post-pin fix volume; our
   pin predates most of it. No newer tag exists. **Next re-vendor material — no action now**; the
   lane stays pinned and stable.
+
+## 2026-12-24 — death #6: 1221 DirectMesh ring4 relay wake bug + ignored 60 s timeout; candidate-89's SparkNet 0006/0007/0010 adopted temporarily
+
+**What happened.** The lane came up from `dev @ 3937d2c` at 13:59 EST (containers started
+18:59:08–09Z; API-ready ~19:02Z). At **19:17:05Z** the last request completed (`Running: 0`).
+Ten seconds later ranks 0, 1 and 3 logged
+`[sparknet-mesh rank=N] op=2 seq=17230 failed: roce_mesh_allgather_ring timeout seq=17230
+done=0/0 cw=1 ccw=1`; rank 2 logged at **19:17:53Z**
+`[sparknet-mesh rank=2] op=1 seq=17231 failed: roce_mesh flag wait timeout seq=17231`. From
+19:18:05Z to 19:32:05Z EngineCore printed `No available shared memory broadcast block found in 60
+seconds` once a minute, then raised `TimeoutError: RPC call to execute_model timed out`; APIServer
+raised `EngineDeadError`; the head container exited 0 at **19:32:07Z**, the three worker containers
+exited 1 at **19:32:36–37Z** after `headless_watchdog`'s 30 s grace ("Rank-0 RPC XPUB stayed
+disconnected for 30.0s; exiting orphaned --headless worker"). Uptime ~33 min. **No Xid** on any
+node since the 2026-12-23 17:40 set (each `journalctl -k -b` holds only that pre-existing line),
+no OOM (`OOMKilled=false`, no kernel OOM line) and no NCCL WARN. This is a new face of the
+family: no fail-stop raise and no Xid — just the sparknet-mesh timeout, then a 15-minute silent
+hang into the shm_broadcast timeout.
+
+**Root cause — upstream issue #1490, fixed in candidate-89.** Upstream issue
+[#1490](https://github.com/christopherowen/spark-ds41f/issues/1490) was opened 2026-12-24 02:03Z
+with exactly this face (silent `Worker_TP0`, `shm_broadcast` dequeue `TimeoutError`, no Xid) and
+closed 11:56Z as fixed in the `candidate-89` pre-release; the comment names SparkNet
+[dgx-spark-networking#15](https://github.com/christopherowen/dgx-spark-networking/pull/15) and
+[#16](https://github.com/christopherowen/dgx-spark-networking/pull/16). #15:
+`DirectMesh.__init__` defaulted `timeout_ms` to the literal 10 000 and
+`SparknetOneShotAllReduce` never passed `self._runtime.timeout_ms`, so
+`SPARKNET_ROCE_TIMEOUT_MS=60000` was ignored on that path — our failure lands exactly 10 s after
+the last step (19:17:05 → 19:17:15). #16: with `SPARKNET_ROCE_HOST_WAKE=1` (our config), the ring4
+relay parked on an untimed futex; a neighbour's hop-1 relay descriptor arrives as an RDMA write
+with no local post or CQ event, so a relay that parked before a late rank posted never woke, the
+opposite rank never received that rank's data, and the allgather timed out. The long hang is the
+separate DirectMesh worker-failure bug: on failure only that operation's done word was set, so
+the GPU waits of the operations queued behind it never ended and the EngineCore step hung until
+its 900 s `execute_model` RPC timeout. `seq` 17230/17231 is per-boot — never compare it across
+deaths.
+
+**Evidence.** Full logs were pulled at 14:44 EST, before touching the containers, to
+`.research/death6-{spark-0f0b,spark-6d14,spark-6d90,spark-6d24}-dockerlogs-20261224-144411.log`
+(head 717 lines; workers 115/116/116) plus nodeinfo files; `docker logs --timestamps` confirmed
+the 19:17:15Z sparknet-mesh line. **The teardown capture lost stderr:** `bin/stop.sh`'s
+`logs/20261224-145259-*` has 613 head lines and no `sparknet-mesh` line because `run_on` discards
+ssh's stderr, so only container stdout was captured. Fixed `bin/stop.sh` this round to run the
+remote `docker logs <ctn> 2>&1` (container stderr merged on the remote side); a pre-teardown
+`docker logs --timestamps … 2>&1` copy remains the rule when the signature is stderr-only.
+
+**Upstream sweep.** `main` is still `c815a3bf` — the 248 commits from pin `4167330a5` are the
+ones already swept at 12:44 EST (`.research/upstream-post-pin.txt`); no new commits since. The
+only post-pin artifact is the `candidate-89` pre-release (tag `8c6383c8`, frozen manifest
+`manifests/frozen/candidate-89.json`, published 11:54Z): vLLM 44→58 patches, TileLang 21→23,
+SparkNet 5→12 (v0.9.4 + 0001..0012 via
+`experiments/2026-12-23-no-default-off/sparknet/series`), `packages/spark_ds41`
+`52cdb543…`→`981a142e…`; image `spark-ds41f:exp-candidate-88-performance-r9e`; profile
+`experiments/2026-12-22-candidate-88-performance/tp4.json`. No new official
+`spark-ds41f-*` release followed 1221 (GitHub `latest` is 1214).
+
+**Temporary adoption (owner directive: anything that helps until officially released).** Take
+only the three SparkNet patches from candidate-89 that address #1490, on the pinned 1221 series:
+
+- **0006** (`a82b5c9e`, dgx-spark-networking#15) — honor `SPARKNET_ROCE_TIMEOUT_MS` in DirectMesh
+  and the vLLM adapter.
+- **0007** (`5d3e0bfe`, #16) — bound the ring4 DirectMesh relay's idle wait under host wake.
+- **0010** (`719f2734`) — release every GPU wait when the DirectMesh worker fails (C hunk kept;
+  the two test hunks are omitted because they depend on the skipped 0008/0009 tests).
+
+Site series `experiments/2026-12-24-site-sparknet-stability/sparknet/series` includes the 1221
+five plus these three. `patch_count` 8, `patchset_sha256`
+`62858431e4728575f4052690e09098fd7c15cb91341b8e588db5cfd961fbc5b8`, `patch_head`
+`6bde8c24685b9faff90ac072bd548c76bca4bf27`, `expected_tree`
+`4e83dcdd5ba23938f4c57791447257a20ed16a16` — derived with `build prepare --only sparknet --lock`
+in a WSL copy, then re-verified on the head node (`build prepare --only sparknet`). The active
+source manifest and root `upstreams.lock.json` sparknet records point at it; the other four
+source trees and labels are untouched. New image tag **`spark-ds41f:1221-sparknet-stability`**
+(sha256 `4bbe1a9023d53d71e05ec8d6a8e1c68be70300112224c8b91b999f225d1bc96d`, 29.3 GB), built on
+the head with `build image --apply` in **28 s** (cached layers) and labels verified:
+`sparknet.tree=4e83dcdd…`, the other four labels 1221's own. `spark-ds41f:1221` and `:1214`
+remain on every node as rollbacks. **Not taken:** candidate-89's SparkNet 0008/0009/0011/0012
+(split-gather chunk overlap, sliced send, routing-setting vote, switch removal — none is #1490)
+and the candidate-88 vLLM/TileLang/spark_ds41/package jump; that full re-vendor belongs to a
+promoted release. No bench (bring-up gate rules). Docs updated: README (image, counts, #1490),
+VENDORED-AT.md (temporary site patch, patch counts), `site/lane.env` (image + sparknet label).

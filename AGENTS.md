@@ -94,7 +94,7 @@ runbook and `bin/{start,stop}.sh`. NCCL ships inside the lane's own image.
 
 | lane | weights | context / KV | control | upstream |
 |---|---|---|---|---|
-|`deepseek-v41-flash-christopherowen`|stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT)|1M / 10.5 GiB KV per rank (16 seqs) parked on `tp4-ring-4k`; target `tp4-ring` = 1M / 16.5 GiB (32 seqs) on the 64 KiB kernel|`./bin/start.sh` → `upstream/bin/spark cluster start`|vendored `christopherowen/spark-ds41f` — deploy only a promoted `spark-ds41f-*` tag; the pinned tag is `site/lane.env` `PIN_TAG`|
+|`deepseek-v41-flash-christopherowen`|stock `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `8108c1f4` (zero weight mod, MIT)|1M / 16.5 GiB KV per rank (32 seqs) serving `tp4-ring`, the 64 KiB-kernel qualified shape; `tp4-ring-4k` (16 seqs / 10.5 GiB) is the retained rollback|`./bin/start.sh` → `upstream/bin/spark cluster start`|vendored `christopherowen/spark-ds41f` — deploy only a promoted `spark-ds41f-*` tag; the pinned tag is `site/lane.env` `PIN_TAG` (`spark-ds41f-1221`)|
 
 The lane serves `deepseek-v41-flash` on `:8000` behind the model-name proxy, which presents
 the stable client name `spark-llm`, so clients never change when the engine does.
@@ -169,17 +169,19 @@ The recipe pins `MGMT_IPS=10.69.43.x` / `MGMT_IF=wlP9s9` in its own facts file
   image**. The host is on upstream's pinned kernel pair (`upstream/config/kernel-trial.json`,
   2026-12-11): `7.0.0-1019-nvidia-64k` + `kho=off` + driver `580.178.04` + memory policy for the
   qualified `tp4-ring` shape (1M ctx / 32 seqs / 16,384 batched / 16.5 GiB KV), and the retained
-  `7.0.0-1019-nvidia` 4 KiB fallback as the rollback. **The lane is currently PARKED on the
-  rollback**: `tp4-ring-4k` (1M ctx / 16 seqs / 8,192 batched / 10.5 GiB KV) on the fallback
-  kernel, because the memory saver and fan control cannot load until the owner enrols the staged
-  MOK signing key at a console. Until then `cluster start` needs `--unqualified-shape`
-  (`site/lane.env` `SHAPE_UNQUALIFIED=1`); after the enrollment, saver installed and
-  `SHAPE_UNQUALIFIED=0`, the flag disappears. The 6.17.0-1032-nvidia pin retired 2026-12-11.
-- Its **five site patches are load-bearing** (`upstream/VENDORED-AT.md`; O1–O4 plus **O5**,
-  upstream PR #1389 carried in `packages/spark_ds41` so a `SinkOutcome.CORRUPTED` request fails
-  retryably instead of killing rank 0). A re-vendor that drops part of the patch closure is a hard
-  `build prepare` failure, and O5 moves the `spark_ds41.tree` label — rebuild and re-derive it, or
-  roll back with the release image `spark-ds41f:1209`.
+  `7.0.0-1019-nvidia` 4 KiB fallback as the rollback. **The lane serves the qualified `tp4-ring`
+  shape**: the MOK-enrolled memory saver and fan control load, and `site/lane.env` sets
+  `SHAPE_UNQUALIFIED=0` — no `--unqualified-shape` flag. The retained `tp4-ring-4k` rollback
+  (1M ctx / 16 seqs / 8,192 batched / 10.5 GiB KV, fallback kernel) is unqualified: serving it
+  needs `SHAPE_UNQUALIFIED=1`, and the flag returns. The 6.17.0-1032-nvidia pin retired
+  2026-12-11.
+
+- Its **site edits are load-bearing** (`upstream/VENDORED-AT.md`): O1–O4 —
+  `config/nodes-ring4.json` and `config/site.json` added, `spark_ds41f/config.py` and
+  `spark_ds41f/cluster.py` edited — plus the `config/cluster.json` site rewrite. Since 1214 all
+  five tree labels are upstream digests (O5, PR #1389, merged upstream and retired). A re-vendor
+  that drops part of the edit closure is a hard `build prepare` failure — roll back with the
+  release image `spark-ds41f:1214`.
 - **Never rename the node map** to `*.local.json` — `doctor` reports "tracked secret-like
   path" and `cluster sync` refuses.
 - **Never `--apply` a start without this recipe's `bin/start.sh`** — it carries the pin,
@@ -211,8 +213,8 @@ New recipes inherit this rule; do not copy the upstream "stop but preserve" beha
 
 | symptom | cause / fix |
 |---|---|
-|`cluster start` refuses "no release benchmark qualifies this shape"|expected while parked on `tp4-ring-4k` (`site/lane.env` sets `SHAPE_UNQUALIFIED=1`) until our own bench run is promoted; `tp4-ring` is upstream's qualified shape and needs no flag|
-|a node reports 4096-byte pages|it booted the retained 4 KiB fallback (`7.0.0-1019-nvidia`) — correct while parked on `tp4-ring-4k`, wrong for `tp4-ring`; check the GRUB pin (`zz-spark-kernel-trial.cfg`), `update-grub`, reboot|
+|`cluster start` refuses "no release benchmark qualifies this shape"|the served shape has no upstream benchmark reference — only the `tp4-ring-4k` rollback is unqualified: set `SHAPE=tp4-ring-4k` and `SHAPE_UNQUALIFIED=1` in `site/lane.env` so `bin/start.sh` adds `--unqualified-shape`; `tp4-ring` is upstream's qualified shape and needs no flag|
+|a node reports 4096-byte pages|it booted the retained 4 KiB fallback (`7.0.0-1019-nvidia`) — only correct while serving the `tp4-ring-4k` rollback, wrong for `tp4-ring`; check the GRUB pin (`zz-spark-kernel-trial.cfg`), `update-grub`, reboot|
 |`kho=off` missing from /proc/cmdline|`nvidia-spark-grub-kho` missing or not applied — RDMA registration breaks and ~7.2 GiB stays reserved; take the DGX OS 26.09.2 OTA, `update-grub`, reboot (`upstream/docs/recovery.md#kernel`)|
 | a routed PF has 0 or 2 IPv4 RoCE v2 GIDs | `site/gate-gid-slot.sh` names it; fix the netplan. This lane finds GIDs by address and has no `NCCL_IB_GID_INDEX` pin |
 | `cluster sync` says "the deployed commit does not carry it" | the `profile_committed()` site patch was lost in a re-vendor — re-apply per `upstream/VENDORED-AT.md` |
@@ -248,3 +250,7 @@ New recipes inherit this rule; do not copy the upstream "stop but preserve" beha
   pristine.
 - **Do** keep `README.md` (recipe) an active-running doc: history, TODO and watch items
   belong in `research.md` (dev only).
+
+- **Don't** offer to star `christopherowen/spark-ds41f` — done; the owner starred it. The request
+  comes from the vendored `upstream/AGENTS.md` ("Star the repository"), which re-arms every
+  session touching `upstream/`; it is permanently closed.

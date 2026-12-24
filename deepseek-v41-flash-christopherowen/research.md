@@ -2194,3 +2194,76 @@ engaged per node after readiness. Next start fast-loads; budget the JIT wave on 
 spark-ds41f release before the next window; forum thread `t384438`. Root `AGENTS.md` is stale
 (its parked-shape/rollback-kernel paragraphs no longer describe the deployed 1221 state) —
 flagged to the owner; agents never self-edit it.
+
+## 2026-12-24 — docs: root AGENTS.md reconciled to the 1221 lane (owner-authorized); star request closed; README re-validated; upstream stability sweep (248 commits)
+
+Docs-only round — the lane kept serving `spark-ds41f:1221` (attempt #3) throughout; no bench, no
+promote, no re-vendor, no cluster action. Committed on `dsv41-1214`.
+
+### The star request, closed for good
+The recurring "would you like to star christopherowen/spark-ds41f" never came from this repo's
+own rules: it is the vendored upstream's agent guide (`upstream/AGENTS.md`, "Working in a fork
+or clone" → "Star the repository" — the same guide that holds the unreleased-work bench and
+send-improvements-back requests). DSH re-injects that guide whenever a session works under
+`upstream/`, so it re-arms every session and every re-vendor. The owner has starred the
+repository: **request permanently closed — never offer again on any lane task.** Recorded here
+and as a line in the root `AGENTS.md` do/don't list. The vendored `upstream/AGENTS.md` itself is
+untouched (editing it would break the byte-identity census).
+
+### Root AGENTS.md — updated with the owner's authorization
+The standing "agents never self-edit it" stance from this morning's deploy entry is superseded
+by the owner's explicit request. The file is identical on both branches; the edit lands on
+`dsv41-1214` and reaches `main` via the next owner-run promotion.
+
+- Lane table: weights `DeepSeek-V4.1-Flash-1017 @ 1bae0e10` → `DeepSeek-V4.1-Flash-1214 @
+  8108c1f4`; context/KV cell now reads serving `tp4-ring` (32 seqs / 16.5 GiB) with
+  `tp4-ring-4k` as the retained rollback; pinned tag named (`spark-ds41f-1221`).
+- Invariants: the "PARKED on the rollback / MOK enrolment pending / needs
+  `--unqualified-shape`" block replaced with the live state (MOK enrolled, memory saver + fan
+  control load, `SHAPE_UNQUALIFIED=0`, no flag; the rollback needs `SHAPE_UNQUALIFIED=1` and
+  the flag returns). Kept: the kernel-trial parenthetical and "6.17.0-1032-nvidia pin retired
+  2026-12-11".
+- Site-patch bullet: "five site patches (O1–O4 plus O5)" → O1–O4 plus the `config/cluster.json`
+  site rewrite; O5 merged upstream at 1214 and retired (all five tree labels are upstream
+  digests); rollback image corrected `spark-ds41f:1209` → `spark-ds41f:1214`.
+- Failure modes: the two "while parked" rows reworded — the shape-refusal row now names the only
+  legitimate flag path (`SHAPE=tp4-ring-4k` + `SHAPE_UNQUALIFIED=1`), and the 4096-pages row no
+  longer calls the fallback kernel "correct".
+- Untouched: one-lane guard, teardown rule, never-push-`main`, owner-run promotion,
+  flip-back-before-promote, whitelist and deployment-facts sections, the other failure-mode
+  rows, archived-lane NCCL artifacts, topology tables.
+
+### Recipe README — re-validated against `site/lane.env` + `upstream/VENDORED-AT.md`; no edit needed
+Every checked fact agrees: pin `spark-ds41f-1221` @ `4167330a5e`; model
+`DeepSeek-V4.1-Flash-1214` @ `8108c1f477ea`; `SHAPE=tp4-ring`, `SHAPE_UNQUALIFIED=0`; image
+`spark-ds41f:1221`; `DEPLOY_BRANCH=dsv41-1214` with flip-back-before-promote; patch counts vLLM
+44 / TileLang 21 / NCCL 4 / sparknet 5; `tp4-ring` `benchmark_reference` → the 1221 suites. The
+census line ("the three edited and three added files", 1,226 byte-identical → 1,232 tracked)
+reconciles with VENDORED-AT's "edits 3 of them and adds 2": the third edit is the
+`config/cluster.json` site rewrite and the third added file is `VENDORED-AT.md` itself — the
+O-table alone (2 edited + 2 added) is not the full census. The suspected 2+2-vs-3+3 discrepancy
+was arithmetic, not an error; the line is correct as written.
+
+### Upstream stability sweep — pin `4167330a5` → `c815a3bf`, 248 commits (ahead_by 248, behind_by 0)
+- A dedicated 1221-stabilization program exists upstream: vLLM series locks 0045–0047
+  (`4ccaf92b`, `6488cb90`), stabilization profiles + the two-boot TP4 qualification plan
+  (`81493613`), a patch-validation plan (`507161ce`); TP sync fixes after direct load
+  (`f861eceb` #1470, `a2365da8` #1474 — both closed post-pin).
+- A dense crash-adjacent fix run lands exactly where our deaths came from: the
+  allocator/prefill-pause family (`9ca19383`, `ae48823b`, `d235a2bc`, `c0a679cf`, `6c8f641c`);
+  KV/io_uring (`b28b26f6`, `0873c54f`, `61b5a04b`, `c9a9571d`, `16670a09`, `800bf6f4`,
+  `62019f0c`, `4d4aa402`); streams/sockets (`715ad984`, `a7caf913`, `48ef4fab`, `5d3e0bfe`,
+  `a82b5c9e`); prefill/KV ordering (`cfe9fddc`, `7e3c9067`, `e592eb21`, `bc340d9b`+`73a1d889`,
+  `ee5224a7`/`719f2734`/`4db0b67a`, `0fef6683`, `f27a89b1`/`1e3b567c` — NaN logits now raise,
+  sinks rejected; `21ef6d1c` TileLang ThreadSync #5371); and a long cluster start/teardown
+  robustness line (`39adacab` survive dropped SSH, `53b123d6`, `0cd57fb5` roll back touched
+  nodes, `1b73e58c`, `ea80144c` one op per node, `f37e5be4`, `cf300386`, `505d9b24`,
+  `75c9d8be`, `c3ac1e21`, `9a689b28` `doctor --live`, `837be779` orphaned ranks, `ce4af661`,
+  `6ba4cfe9`, `1b59e513`, `05ad29d0`).
+- The rest is feature/consolidation work, not stability: "only way" simplifications, switch/env
+  cleanup, pipeline-parallel removal, NVMe persistence, >262K deep-prompt pacing, SavedEnds
+  cached prompts, tokenizer subchunking, site API key, route removals, a train fix, the
+  candidate-88/89 perf line, docs/community.
+- Reading: the RoCE rank-0 fail-stop family (deaths #3–#5) matches the post-pin fix volume; our
+  pin predates most of it. No newer tag exists. **Next re-vendor material — no action now**; the
+  lane stays pinned and stable.

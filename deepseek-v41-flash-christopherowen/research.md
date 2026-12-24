@@ -2366,6 +2366,12 @@ count 1×4 is the pre-existing 2026-12-23 17:40 set, none new; **0 `sparknet-mes
 `get_weather({"city": "Paris"})` (`tool_calls`, finish stop). The optional TinyERC2 LoRA
 directory is still absent (same WARN as the earlier start; flash/lite serve, ultra refused).
 
+**Soak sample (21:22Z, 44 min after container start).** Past the 33-minute death window and the
+18-minute stall: all four containers up, steady memguards active, `:8000` and `:4000` `/health`
+200. The two bring-up probes plus five follow-up chats (one 140-token answer, `finish_reason:
+stop`) all returned 200; 0 `sparknet-mesh`, `shm-timeout` or `NCCL WARN` lines in any of the
+four logs; Xid count 1×4 is the pre-existing 2026-12-23 17:40 set. Lane left serving.
+
 **Watch:** `candidate-89` is a pre-release; the three SparkNet patches are a site-temporary
 adoption. Remove the site series and return `IMAGE`/labels to the official release when a
 promoted `spark-ds41f-*` release carries them (check `releases/`, the tag list and #1490).

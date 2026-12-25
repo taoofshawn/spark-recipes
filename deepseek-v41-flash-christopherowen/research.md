@@ -1303,7 +1303,7 @@ current state is the table immediately below.
 
 | fault | state | what we do about it |
 |---|---|---|
-| **#1490 — silent tp4-ring DirectMesh hang** | **closed upstream 2026-12-24**, fixed in the `candidate-89` pre-release by SparkNet #15 (honor `SPARKNET_ROCE_TIMEOUT_MS`), #16 (bounded ring4 relay wait under host wake) and the failed-worker wait release. This lane carries those three patches as the site-temporary series on 1221 | remove the temp series when a promoted release carries them; see the 2026-12-24 entries |
+| **#1490 — silent tp4-ring DirectMesh hang** | **closed upstream 2026-12-24**, fixed in the `candidate-89` pre-release by SparkNet #15 (honor `SPARKNET_ROCE_TIMEOUT_MS`), #16 (bounded ring4 relay wait under host wake) and the failed-worker wait release. This lane carries those three patches as the site-temporary series on 1221. As of 2026-12-25 no promoted release carries them; the in-flight `candidate-90` branch has no new SparkNet patch beyond candidate-89's 12 | remove the temp series when a promoted release carries them; see the 2026-12-24 and 2026-12-25 entries |
 | **#1470 / #1474 — RoCE rank-0 fail-stop** | open; fixes merged on upstream `main` but not in a release. Deaths #3–#5 (2026-12-23) match this family | 1221 ships `SPARKNET_ROCE_TIMEOUT_MS=60000`; next re-vendor material, no action now |
 | **#1356 — short prompt-logprobs request beside live decodes** (`kernel prompt_ids input mapping shape[0] violates packed ABI constraint`, then `EngineDeadError`) | **open**, no fix, no reproduction upstream; reported on 1120, `prompt_logprob.py` unchanged through the 1221 pin so every pin since 1120 is probably exposed | keep `prompt_logprobs`, and `echo` + `logprobs`, off the endpoint (the reporter's site returns 400 for them); never run the #1337 parity probe, whose control sends `prompt_logprobs: 0`, on a live ring. Our clients are agent-shaped and normally send none of these, which is why it has not bitten us |
 | **#1036 — XID 43 engine deaths** | **open** (16 comments, last 2026-12-05), six external sites; reports include 4 KiB and the qualified 64 KiB shape. Deaths #3–#5 on 1221 (2026-12-23) carried simultaneous all-rank Xid 43 beside the RoCE rank-0 fail-stop (#1470/#1474) | no mitigation known. Never lose the logs: `bin/stop.sh` captures all four before removing containers. Rollback images stay on the nodes |
@@ -1324,13 +1324,13 @@ current state is the table immediately below.
 
 | item | action |
 |---|---|
-| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **Pin is `spark-ds41f-1221`** (shipped 2026-12-21); no newer official release as of 2026-12-24. Pre-release `candidate-89` (tag `8c6383c8`) carries the #1490 SparkNet fixes; the three #1490 patches are adopted site-temporarily. If a promoted release lands, prefer re-vendor over promoting the temp series — check `releases/`, tags and #1490 before flip-back |
-| upstream `main` | ahead of pin by 248 commits at `c815a3bf` (swept 2026-12-24): the post-pin fix volume for #1470/#1474/#1490. No vendor action while the temp-patched 1221 serves; next re-vendor material |
-| issues **#1356**, **#1036**, **#1470/#1474** | open engine-kill faults (see the table above; #1490 is patched site-temporarily). Re-read before any boot, bench or endpoint-probe window |
+| upstream `christopherowen/spark-ds41f` | deploy only promoted `spark-ds41f-*` tags. **Pin is `spark-ds41f-1221`** (shipped 2026-12-21); no newer official release as of 2026-12-25. Pre-release `candidate-89` (tag `8c6383c8`, unchanged) carries the #1490 SparkNet fixes; the three #1490 patches are adopted site-temporarily. `candidate-90` is in flight on branches `exp/2026-12-24-candidate-90` / `exp/2026-12-25-candidate-90-r10h` (`86ed7d1c`), not tagged or promoted (owner, forum #399). If a promoted release lands, prefer re-vendor over promoting the temp series — check `releases/`, tags and #1490 before flip-back |
+| upstream `main` | ahead of pin by 249 commits at `cac4a5fc` (swept 2026-12-25): since the 12-24 sweep only 5 commits — `8c8493ac` (`doctor`: warn on profile mount sources on network filesystems) and docs/community-page posts; no serving change. No vendor action while the temp-patched 1221 serves; next re-vendor material |
+| issues **#1356**, **#1036**, **#1470/#1474** | open engine-kill faults (see the table above; #1490 is patched site-temporarily). Re-read before any boot, bench or endpoint-probe window. New open 12-24/25: **#1499** (tp4-ring secondary CUDA-graph ladder pads +24..31 rows/step at C=13..20 for `-weightless`/`-lite`/mixed batches — a perf cliff only, no fix yet), **#1498** (proposal: weightless `top_p` double penalty, lite MoE gating, tp4-ring follow-ups), **#1492** (TinyERC3 `ultra` sink corruption on tp2-direct; our `ultra` is refused today because the optional LoRA dir is absent), **#1496** (1214 renderer `</think>` tool-call leaks) |
 | **adaptive verification and quality** (forum #257, 2026-12-08) | a reporter's sampler-policy ablation on the `candidate-78`-era candidate lifts a 43-question GPQA subset when adaptive verification is off; the owner's answer (#259) is that the flag is meant to be distribution-preserving, so that is not an intended trade, and he is investigating. Our `tp4-ring-4k` inherits the base shape's `adaptive_verification_c1_concave` and `copy_drafts_max_drafts: 31` (both new at 1209), so re-run the quality probe at the cut-over and A/B `enable_adaptive_verification` if the lift reproduces |
 | 1209's own quality evidence | wide determinism bit-identical to 1120 and 1126 (0 token diffs, 0 logprob diffs; golden hashes `18d61961`/`d6568649`/`0a2dacdd`/`12fd8257`) and `tool_gate` 80/80 strict PASS on `tp4-ring` — that is the baseline this lane's cut-over gates must match, not beat |
 | forum `t384438` | read before any re-pin; external 4 KiB receipts and the next-release announcements appear there |
-| HF checkpoint `…-1017` | head is `08c8657f` "Add chat template" (2026-11-10) against our pinned `1bae0e10`; upstream 1126 is also on `1bae0e10`, so nothing to do until a re-vendor changes the renderer |
+| HF checkpoint `…-1214` | `main` head is `1589ebaa` "Update README.md (#17)" (2026-12-14) against our pinned `8108c1f4` ("Release DeepSeek-V4.1-Flash-1214"); the README-only delta is why the model block pins the revision. Checked 2026-12-25 — no movement, nothing to do |
 
 ---
 
@@ -2425,3 +2425,79 @@ back to `spark-ds41f:1221` + restart (re-exposes #1490). #1490 recurs or worse:
   whitelist.
 - `research.md` live open-items list refreshed to the patched 1221 state; 2026-12-09 tables kept
   as the historical snapshot.
+
+---
+
+## 2026-12-25 — full recipe update pass (dev only, no re-vendor): pin stays `spark-ds41f-1221`, temp SparkNet series stays, `candidate-90` in flight
+
+**Scope and result.** Full update pass for the lane — forum, upstream repo (tags, releases, `main`,
+issues/PRs, SparkNet), HF checkpoint, host baseline — with no node, container or image action.
+**Nothing is vendored or adopted this round**: the newest official tag is still
+`spark-ds41f-1221` (`4167330a5e`, unchanged), no promoted release carries the #1490 SparkNet
+fixes, so the site-temporary series `experiments/2026-12-24-site-sparknet-stability/` (0006/0007/
+0010) and `IMAGE=spark-ds41f:1221-sparknet-stability` stay exactly as deployed from
+`dev @ e403037`. The vendored tree, site edits O1–O4, `config/cluster.json`, `site/lane.env`, the
+image and both READMEs are untouched by this pass.
+
+**Upstream tags / releases.** Tags unchanged: newest `spark-ds41f-1221`; newest GitHub release
+`candidate-89` (pre-release, published 2026-12-24T11:54Z, tag `8c6383c8`); GitHub `latest` is
+still `spark-ds41f-1214`. `manifests/frozen/` still ends at `candidate-89.json` (tp4/tp4-switched/
+tp3-switched/tp6-switched/tp2-switched/tp1 `verified=true`, the rest `verified=false`; issue #1495
+adds an external tp3-triangle PASS + soak). No `candidate-90` tag, release or frozen manifest.
+
+**Upstream `main`.** `c815a3bf` → **`cac4a5fc`** (2026-12-25T14:40Z); ahead of the pin by **249**
+commits. The 5 commits since the 12-24 sweep are non-serving: `8c8493ac` (`spark_ds41f/doctor.py`
++49/−1, `tests/test_doctor.py` +31: warn when profile mount sources reside on network filesystems),
+`0209ad10` / `085b9e1c` (methodology "coupled-constant retuning rule", inspiration-watchlist docs)
+and `c815a3bf` / `cac4a5fc` (community page). None fixes an engine fault and none is in a release —
+**not hand-carried**; re-vendor material.
+
+**`candidate-90` (in flight, not adopted).** Branches `exp/2026-12-24-candidate-90` and
+`exp/2026-12-25-candidate-90-r10h` both sit at `86ed7d1c`; its README says "**Status: measured on
+`tp1`, `tp2-switched`, `tp3-switched` and `tp4-switched`; not tagged or promoted**" and was run on
+the author's nodes with kernel `7.0.0-1027-nvidia` (4 KiB) and driver `580.196.07`, not our host
+baseline. Lock (`experiments/2026-12-24-candidate-90/upstreams.lock.json`): vLLM 44→**58** (adds
+`0059` reasoning_content + `finish_reason: length` on truncated tool calls, `0060` scheduler-picked
+draft depth), TileLang 21→**23**, SparkNet still **12** patches (same series as candidate-89:
+`patch_head ee0e701e`, tree `e22b3d5a`), `spark_ds41` tree `311c560e…`; image
+`spark-ds41f:exp-candidate-90-r10h`. Notable changes: 64 concurrent sequences from TP4 up
+(`max_num_seqs: 64`), 64-deep waiting-queue scan and every-second pause keeping, Engram row cache
+sized from free memory, parallel cold-boot kernel compile (351 s vs 1,093 s), draft depth 7/5 from
+the scheduler, cache eviction on numerical fault, cached image chats. Broad serving/scheduler/patch
+change and no release — **wait for promotion**, then re-vendor instead of cherry-picking.
+
+**SparkNet repo.** `dgx-spark-networking` `main` unchanged at `6838c9b7` (`v0.9.4`, 2026-12-17).
+PRs #15 and #16 were **closed unmerged** on 2026-12-24T11:55Z with the owner's note that both were
+"incorporated into `spark-ds41f`'s SparkNet series … in `candidate-89`" (authorship preserved at
+`a82b5c9e672` / `5d3e0bfe47f` — the commits our site series carries). PR #17 (duplicate timeout
+fix) remains open. So the #1490 fixes live only in the upstream `spark-ds41f` pre-release series;
+candidate-90's series equals candidate-89's 12 — no newer SparkNet patch to weigh.
+
+**Forum `t384438`.** Post numbers now run to **#399** (395 posts). New since the 12-24 review: #397
+(reporter retracts their 1017-vs-1214 TP3 bench — self-inflicted 2,000 MHz GPU cap, not our lane),
+#398 (reporter happy staying on 1214 until candidate-89 fixes the 1221 many-stream regression),
+**#399 (2026-12-25T03:12Z, owner): "there's a candidate-90 also polishing things stuff up before
+release."** #1490's closure comment (12-24T11:56Z) confirms the fixes are in candidate-89. General
+sweep (`after:2026-12-23`): nothing else recipe-relevant; adjacent only — t393494 (SparkBreeze
+third-party fan controller on kernel 7.0.0-1025, Secure Boot intact), an outside-repo host item
+while our fan control stays EC-refused (`host.fan_control: false`).
+
+**Checkpoint / host baseline.** HF `deepseek-ai/DeepSeek-V4.1-Flash-1214` `main` is `1589ebaa`
+("Update README.md (#17)"); pinned `8108c1f4` unchanged and still what `config/cluster.json` pins —
+no movement. Upstream `config/kernel-trial.json` on `main` equals the vendored one
+(`7.0.0-1019-nvidia-64k`, `kho=off`, driver `580.178.04`, memory saver `0.4.1`).
+
+**Watchlist / open items refreshed** (see the live tables above): candidate-90 pre-release status,
+`main` ahead-by 249 at `cac4a5fc`, new open issues #1499 (tp4-ring CUDA-graph padding cliff for
+lite/weightless mixed batches at C=13..20 — perf only), #1498 (proposal), #1492 (TinyERC3 `ultra`
+sink corruption; `ultra` refused here today), #1496 (1214 renderer); HF row re-pointed to the 1214
+checkpoint.
+
+**When to deploy for testing.** Not from this pass — no node change. Two independent triggers:
+(a) **re-vendor** when a promoted `spark-ds41f-*` release (beyond 1221; candidate-90 is expected to
+be its base) carries the #1490 SparkNet fixes — then drop the temp series, re-vendor, rebuild and
+bring up; (b) **close the validation window and promote** once the 2026-12-24 exit criteria are met
+(the ≥8 h soak, clean logs, and the two still-pending receipts: one qualified `tp4-ring` bench on
+`spark-ds41f:1221-sparknet-stability` and the 0007 `simulate` / 0010 release-waits checks), then
+flip back to `main` and run the owner promotion. Do **not** deploy candidate-90 or the post-pin
+`main` commits now.

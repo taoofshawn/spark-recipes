@@ -26,16 +26,17 @@ is also part of the historical restore manifest.
 ./scripts/bootstrap-node.sh <alias> --rank <n> --check
 ./scripts/bootstrap-node.sh <alias> --rank <n> --apply --phase sudoers
 ./scripts/bootstrap-node.sh <alias> --rank <n> --apply \
-  --phase packages,etc,ssh-mesh,layout,autostart
+  --phase packages,etc,ssh-mesh,layout
 ```
 
 `--check` is read-only and prints `PASS`, `TODO`, or `FAIL` with the remediation that
-`--apply` would perform. `--phase` and `--only` limit evaluation. The six phases are
-packages, sudoers, `/etc`, rank-0 SSH mesh, node layout, and rank-0 autostart.
+`--apply` would perform. `--phase` and `--only` limit evaluation. The five phases are
+packages, sudoers, `/etc`, rank-0 SSH mesh, and node layout. (Upstream's sixth phase, a
+systemd autostart unit, is removed in this vendored copy; do not pass `autostart`.)
 
 On a fresh node, install the rendered sudoers file first because all later phases use
 `sudo -n`. The `/etc` phase validates before activation and may bounce fabric links.
-Autostart is enabled but never started. No bootstrap phase reboots a node.
+No bootstrap phase reboots a node.
 
 The complete ordered procedure, expected results, and stop conditions are in
 [`docs/install-from-zero.md`](../../../docs/install-from-zero.md).

@@ -20,14 +20,12 @@ import socket
 import struct
 import subprocess
 import sys
-import sysconfig
 import tempfile
 import threading
 import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,20 +66,8 @@ def cluster_config_path(args: argparse.Namespace | None = None) -> tuple[Path, s
 # The site's nodes: names, ranks, management IPs and RoCE cabling. Each site
 # keeps its own copy (git-ignored), started from config/nodes.example.json;
 # cluster sync copies the head node's file to every node.
-NODES_FILE = "config/nodes.json"
-NODE_MAP_EXAMPLES = {
-    NODES_FILE: "config/nodes.example.json",
-    "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
-    "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",
-    "config/nodes-switched.local.json": "config/examples/nodes-switched.json",
-    "config/nodes-switched2.local.json": "config/examples/nodes-switched2.json",
-    "config/nodes-switched3.local.json": "config/examples/nodes-switched3.json",
-    "config/nodes-switched5.local.json": "config/examples/nodes-switched5.json",
-    "config/nodes-switched6.local.json": "config/examples/nodes-switched6.json",
-    "config/nodes-switched7.local.json": "config/examples/nodes-switched7.json",
-    "config/nodes-switched8.local.json": "config/examples/nodes-switched8.json",
-    "config/nodes-tp1.local.json": "config/examples/nodes-tp1.json",
-}
+NODES_FILE = cluster_recipe.NODES_FILE
+NODE_MAP_EXAMPLES = cluster_recipe.NODE_MAP_EXAMPLES
 
 
 def missing_nodes_message(relative: str | None = None) -> str:
@@ -180,9 +166,9 @@ def configuration(
         cluster["deployment"]["launch_enabled"] = launch_enabled
         if branch is not None:
             cluster["deployment"]["branch"] = branch
-    ssh_user = nodes.get("ssh_user")
-    if cluster.get("host", {}).get("home") == "/home/swank" and ssh_user not in (None, "", "swank", "u"):
-        cluster["host"]["home"] = f"/home/{ssh_user}"
+    cluster = cluster_recipe.with_site_settings(cluster, cluster_recipe.site_settings(ROOT))
+    if "host" in cluster:
+        cluster["host"]["home"] = node_home(cluster["host"].get("home"), nodes.get("ssh_user"))
     if (is_recipe_config or (is_overlay_config and not overlay_sets_master)) and cluster.get("distributed", {}).get("master_addr") == "10.0.1.71":
         heads = [n for n in nodes.get("nodes", []) if n.get("head") and (n.get("control_ip") or n.get("management_ip"))]
         if len(heads) == 1:
@@ -330,17 +316,26 @@ def cpu_capacities(text: str) -> dict[int, int]:
     return out
 
 
-def cpuset_problems(node_name: str, configured: str | None, live: str, capacities: dict[int, int]) -> list[str]:
-    """A pinned profile must run pinned, on exactly the node's fast cores."""
+def cpuset_problems(
+    node_name: str,
+    configured: str | None,
+    live: str,
+    capacities: dict[int, int],
+    extra_cpus: str | None = None,
+) -> list[str]:
+    """A pinned profile must run pinned on the node's fast cores (plus any
+    explicitly configured NCCL proxy efficiency cores)."""
     if configured is None:
         return []
     problems = []
     if cpu_list(live) != cpu_list(configured):
         problems.append(f"{node_name}: container runs on CPUs {live or 'all'}, the profile pins {configured}")
     fast = fast_cpus(capacities)
-    if fast and cpu_list(configured) != fast:
-        problems.append(f"{node_name}: --cpuset-cpus={configured} is not this node's fast cores "
-                        f"({','.join(map(str, sorted(fast)))})")
+    expected = fast | cpu_list(extra_cpus) if (fast and extra_cpus) else fast
+    if expected and cpu_list(configured) != expected:
+        label = "fast + proxy cores" if extra_cpus else "fast cores"
+        problems.append(f"{node_name}: --cpuset-cpus={configured} is not this node's {label} "
+                        f"({','.join(map(str, sorted(expected)))})")
     return problems
 
 
@@ -369,7 +364,10 @@ def transfer_target(nodes: dict, node: dict) -> str:
     return f"{nodes['ssh_user']}@{host}"
 
 
-SSH_CONTROL_DIR = Path(tempfile.gettempdir()) / f"spark-ssh-{os.getuid()}"
+_TMP_BASE = Path(tempfile.gettempdir())
+if len(str(_TMP_BASE)) > 24 and Path("/tmp").is_dir():
+    _TMP_BASE = Path("/tmp")
+SSH_CONTROL_DIR = _TMP_BASE / f"spark-ssh-{os.getuid()}"
 
 
 def ssh_options() -> list[str]:
@@ -388,7 +386,7 @@ def ssh_options() -> list[str]:
     ]
 
 
-def run_ssh(nodes: dict, node: dict, *command: str) -> subprocess.CompletedProcess[str]:
+def run_ssh(nodes: dict, node: dict, *command: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "ssh",
@@ -396,6 +394,7 @@ def run_ssh(nodes: dict, node: dict, *command: str) -> subprocess.CompletedProce
             ssh_target(nodes, node),
             shlex.join(command),
         ],
+        timeout=timeout,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -421,18 +420,49 @@ def write_remote_file(nodes: dict, node: dict, path: str, text: str) -> subproce
     )
 
 
+HOME_VARIABLE = "$HOME"
+
+
+def node_home(home: str | None, ssh_user: str | None) -> str:
+    """``host.home`` as a path on the nodes. ``$HOME``, the recipe's value, is the home
+    directory of the user the nodes run as: this shell's ``HOME`` when this is a node and
+    that user (or the node map names none), else ``/home/<ssh_user>``, because a controller
+    elsewhere cannot read the nodes' variable. A site whose nodes keep their home somewhere
+    else writes the path itself."""
+    home = home or HOME_VARIABLE
+    if HOME_VARIABLE not in home:
+        return home
+    here = os.environ.get("HOME") or str(Path.home())
+    on_node = sys.platform == "linux" and ssh_user in (None, "", os.environ.get("USER"))
+    return home.replace(HOME_VARIABLE, here if on_node or not ssh_user else f"/home/{ssh_user}")
+
+
+def host_home(cluster: dict) -> str:
+    """The profile's ``host.home`` on the nodes; a profile read without its node map
+    (``read_cluster``) takes the user from the map it names."""
+    home = cluster["host"].get("home")
+    if home and HOME_VARIABLE not in home:
+        return home
+    nodes_path = ROOT / cluster.get("nodes_config", NODES_FILE)
+    try:
+        ssh_user = json.loads(nodes_path.read_text(encoding="utf-8")).get("ssh_user")
+    except (OSError, json.JSONDecodeError):
+        ssh_user = None
+    return node_home(home, ssh_user)
+
+
 def repository_path(cluster: dict) -> str:
     path = cluster["deployment"]["path"]
     if "{checkout}" in path:
         raise SystemExit("deployment.path is the checkout itself: it may name {home}, not {checkout}")
-    return path.format(home=cluster["host"]["home"])
+    return path.format(home=host_home(cluster))
 
 
 def host_path(cluster: dict, template: str) -> str:
     """A node path from the profile: ``{home}`` is ``host.home`` and ``{checkout}`` the
     deployment checkout (``deployment.path``), so what a site keeps in its checkout, such
     as the JIT cache, follows the checkout wherever the site clones it."""
-    fields = {"home": cluster["host"]["home"]}
+    fields = {"home": host_home(cluster)}
     if "{checkout}" in template:
         fields["checkout"] = repository_path(cluster)
     return template.format(**fields)
@@ -480,6 +510,65 @@ def glp_problems(cluster: dict) -> list[str]:
     return problems
 
 
+def lite_problems(cluster: dict) -> list[str]:
+    """Validate the profile's ``lite`` block and its rendered ``serve_args``."""
+    environment = cluster.get("environment", {})
+    legacy_env = sorted(
+        key for key in environment
+        if isinstance(key, str) and key.startswith(cluster_recipe.LITE_FORBIDDEN_ENV_PREFIXES)
+    )
+    problems: list[str] = []
+    if legacy_env:
+        problems.append(
+            f"typed feature config conflicts with legacy environment variables: {', '.join(legacy_env)}"
+        )
+
+    args = cluster.get("serve_args", [])
+    raw_add = cluster_recipe._argument(args, "--additional-config")
+    add_lite = None
+    if raw_add:
+        try:
+            parsed_add = json.loads(raw_add)
+        except ValueError:
+            parsed_add = None
+        if isinstance(parsed_add, dict) and "lite" in parsed_add:
+            add_lite = parsed_add["lite"]
+
+    if "lite" not in cluster:
+        if add_lite is not None:
+            problems.append(
+                "--additional-config sets lite without a lite block in the cluster profile"
+            )
+        return problems
+
+    try:
+        cfg = cluster_recipe._validate_lite(cluster.get("lite"))
+    except SystemExit as exc:
+        problems.append(str(exc))
+        return problems
+
+    if cfg is None:
+        if add_lite is not None:
+            problems.append(
+                "--additional-config sets lite while the profile's lite block is disabled"
+            )
+        return problems
+
+    name = str(cfg["served_model_name"])
+    names = served_model_names(cluster)
+    if names.count(name) != 1 or names.index(name) == 0:
+        problems.append(
+            f"lite.served_model_name {name!r} must be served once, after the stock name "
+            f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
+            "and probe uses"
+        )
+    if add_lite != cfg:
+        problems.append(
+            "--additional-config lite payload does not match the profile's lite block"
+        )
+    return problems
+
+
 # The profile image's own GLP reader (vllm/models/deepseek_v4_1/glp.py: "Check a GLP file
 # against this runtime's reader without serving"), run against the file mounted where the
 # engine reads it. The engine reads the file while it builds the model, so a vector its
@@ -499,11 +588,15 @@ _GGUF_STRING, _GGUF_ARRAY = 8, 9
 def glp_reader_command(cluster: dict, path: str) -> list[str]:
     """The ``docker run`` of the profile image's GLP reader on the host file ``path``: never
     pulled, without GPU or network."""
-    return ["docker", "run", "--rm", "--pull=never", "--network=none",
-            "--entrypoint=/usr/bin/timeout",
-            "--volume", f"{path}:{cluster_recipe.GLP_TARGET}:ro",
-            cluster["container"]["image"],
-            "--signal=TERM", "--kill-after=10s", GLP_READER_TIMEOUT, *GLP_READER]
+    cmd = ["docker", "run", "--rm", "--pull=never", "--network=none",
+           "--entrypoint=/usr/bin/timeout"]
+    alpha = (cluster.get("environment") or {}).get(cluster_recipe.STEER_ALPHA)
+    if alpha is not None:
+        cmd.extend(["--env", f"{cluster_recipe.STEER_ALPHA}={alpha}"])
+    cmd.extend(["--volume", f"{path}:{cluster_recipe.GLP_TARGET}:ro",
+                cluster["container"]["image"],
+                "--signal=TERM", "--kill-after=10s", GLP_READER_TIMEOUT, *GLP_READER])
+    return cmd
 
 
 def gguf_metadata(data: bytes) -> dict[str, object]:
@@ -542,15 +635,22 @@ def gguf_metadata(data: bytes) -> dict[str, object]:
 
 
 def glp_file_fields(nodes: dict, node: dict, path: str) -> str:
-    """The file's ``glp.spec_version`` and ``glp.hook_point``, as a refusal names them."""
+    """The file's ``glp.spec_version`` and ``glp.hook_point`` (plus v2/v4 fields
+    when present), as a refusal names them."""
     result = run_ssh(nodes, node, "sh", "-c",
                      f"head -c {GLP_HEADER_BYTES} {shlex.quote(path)} | base64 -w0")
     try:
         metadata = gguf_metadata(base64.b64decode(result.stdout.strip(), validate=True))
     except ValueError:
         return "its GGUF metadata is unreadable"
-    return ", ".join(f"{key} {metadata[key]!r}" if key in metadata else f"no {key}"
-                     for key in ("glp.spec_version", "glp.hook_point"))
+    fields = [
+        f"{key} {metadata[key]!r}" if key in metadata else f"no {key}"
+        for key in ("glp.spec_version", "glp.hook_point")
+    ]
+    for key in ("glp.rank", "glp.clamp", "glp.stream_convention"):
+        if key in metadata:
+            fields.append(f"{key} {metadata[key]!r}")
+    return ", ".join(fields)
 
 
 def glp_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
@@ -597,6 +697,257 @@ def node_glp_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
                 f"{cluster['glp']['sha256']}; remove it and {fix}"]
     # Every rank holds the same image and file, so the head's reader speaks for all.
     return glp_reader_problems(cluster, nodes, node, path) if node.get("head") else []
+
+
+# LoRA adapter serving: the recipe's optional ``lora`` block (and its ``ultra`` preset,
+# which scripts/recipe.py normalizes into ``lora``), the adapter model alias and the host
+# directory mounted at /lora, validated by the profile image's own LoRA reader
+# (spark_ds41.model.lora) on the head node.
+LORA_REPO_RE = cluster_recipe.LORA_REPO_RE
+LORA_REVISION_RE = cluster_recipe.LORA_REVISION_RE
+LORA_SHA256_RE = cluster_recipe.LORA_SHA256_RE
+LORA_READER = ["python3", "-m", "spark_ds41.model.lora", cluster_recipe.LORA_TARGET]
+LORA_READER_TIMEOUT = "120s"
+
+
+def lora_problems(cluster: dict) -> list[str]:
+    """The profile's ``lora`` block: its fields well formed, and the adapter name served
+    once, after the stock name (and after ``glp`` / ``lite`` if present). LoRA variables
+    or mounts set by hand, without the block, are refused."""
+    problems: list[str] = []
+    if "ultra" in cluster:
+        problems.append("ultra is a recipe/overlay preset and must resolve into a lora block")
+    lora = cluster.get("lora")
+    environment = cluster.get("environment", {})
+    mounts = cluster.get("container", {}).get("mounts", [])
+    lora_env = (
+        cluster_recipe.LORA_DIR,
+        cluster_recipe.LORA_MODEL,
+        cluster_recipe.LORA_GEN_DEFAULTS,
+    )
+    if not lora:
+        written = [key for key in lora_env if key in environment]
+        if written:
+            problems.append(
+                f"{', '.join(written)} set without a lora block, which configures LoRA serving"
+            )
+        if any(
+            isinstance(mount, (list, tuple)) and len(mount) >= 2 and mount[1] == cluster_recipe.LORA_TARGET
+            for mount in mounts
+        ):
+            problems.append(
+                f"{cluster_recipe.LORA_TARGET} mount set without a lora block, which configures LoRA serving"
+            )
+        return problems
+    if not isinstance(lora, dict):
+        problems.append("lora must be an object")
+        return problems
+    unknown = sorted(set(lora) - cluster_recipe.LORA_ALLOWED_KEYS)
+    if unknown:
+        problems.append(f"lora has unsupported keys: {', '.join(unknown)}")
+    has_path = lora.get("path") is not None
+    has_repo = lora.get("repo") is not None
+    has_rev = lora.get("revision") is not None
+    if has_path and (has_repo or has_rev):
+        problems.append("lora must set either path or repo+revision, not both")
+    elif has_path:
+        if not isinstance(lora["path"], str) or not lora["path"].strip():
+            problems.append(f"lora.path is {lora.get('path')!r}, must be a non-empty string")
+    elif has_repo or has_rev:
+        if not LORA_REPO_RE.fullmatch(str(lora.get("repo", ""))):
+            problems.append(f"lora.repo is {lora.get('repo')!r}, not an owner/name repository")
+        if not LORA_REVISION_RE.fullmatch(str(lora.get("revision", ""))):
+            problems.append(f"lora.revision is {lora.get('revision')!r}, not a 40-hex commit SHA")
+    else:
+        problems.append("lora must set either path or repo and revision")
+    sha = lora.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
+        problems.append(f"lora.sha256 is {sha!r}, not a 64-hex SHA-256 digest")
+    gen_defaults = lora.get("generation_defaults")
+    if gen_defaults is not None:
+        problems.extend(cluster_recipe.generation_defaults_problems(gen_defaults, "lora"))
+    name = lora.get("served_model_name")
+    names = served_model_names(cluster)
+    glp = cluster.get("glp")
+    glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
+    lite_name = cluster_recipe._lite_served_name(cluster.get("lite"))
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or any(ch.isspace() for ch in name)
+        or name.startswith("--")
+    ):
+        problems.append(
+            f"lora.served_model_name is {name!r}, must be a non-empty model identifier without whitespace or '--' prefix"
+        )
+    else:
+        if glp_name and name == glp_name:
+            problems.append(
+                f"lora.served_model_name {name!r} must be distinct from glp.served_model_name {glp_name!r}"
+            )
+        if lite_name and name == lite_name:
+            problems.append(
+                f"lora.served_model_name {name!r} must be distinct from lite.served_model_name {lite_name!r}"
+            )
+        if names.count(name) != 1 or names.index(name) == 0:
+            problems.append(
+                f"lora.served_model_name {name!r} must be served once, after the stock name "
+                f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
+                "and probe uses"
+            )
+        elif glp_name and glp_name in names and names.index(name) < names.index(glp_name):
+            problems.append(
+                f"lora.served_model_name {name!r} must follow glp.served_model_name {glp_name!r} "
+                f"(--served-model-name {' '.join(names)})"
+            )
+        elif lite_name and lite_name in names and names.index(name) < names.index(lite_name):
+            problems.append(
+                f"lora.served_model_name {name!r} must follow lite.served_model_name {lite_name!r} "
+                f"(--served-model-name {' '.join(names)})"
+            )
+    mount_info = cluster_recipe.lora_mount(cluster)
+    expected_lora_dir = mount_info[1] if mount_info is not None else cluster_recipe.LORA_TARGET
+    if environment.get(cluster_recipe.LORA_DIR) != expected_lora_dir:
+        problems.append(
+            f"{cluster_recipe.LORA_DIR} is {environment.get(cluster_recipe.LORA_DIR)!r}, "
+            f"expected {expected_lora_dir!r}"
+        )
+    if isinstance(name, str) and name.strip() and environment.get(cluster_recipe.LORA_MODEL) != name:
+        problems.append(
+            f"{cluster_recipe.LORA_MODEL} is {environment.get(cluster_recipe.LORA_MODEL)!r}, "
+            f"expected {name!r}"
+        )
+    return problems
+
+
+def lora_reader_command(cluster: dict, path: str) -> list[str]:
+    """The ``docker run`` of the profile image's LoRA validator on the host directory
+    ``path``: never pulled, without GPU or network."""
+    mount_info = cluster_recipe.lora_mount(cluster)
+    if mount_info is not None:
+        mount_src, container_dir = host_path(cluster, mount_info[0]), mount_info[1]
+    else:
+        mount_src, container_dir = path, cluster_recipe.LORA_TARGET
+    return [
+        "docker", "run", "--rm", "--pull=never", "--network=none",
+        "--entrypoint=/usr/bin/timeout",
+        "--volume", f"{mount_src}:{cluster_recipe.LORA_TARGET}:ro",
+        cluster["container"]["image"],
+        "--signal=TERM", "--kill-after=10s", LORA_READER_TIMEOUT,
+        "python3", "-m", "spark_ds41.model.lora", container_dir,
+    ]
+
+
+def lora_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
+    """The profile image's LoRA validator on the node's adapter directory. An image the node
+    lacks, or a Docker the node's user cannot reach, is left to the image checks that follow."""
+    image = cluster["container"]["image"]
+    result = run_ssh(nodes, node, *lora_reader_command(cluster, path))
+    if result.returncode == 0:
+        return []
+    detail = result.stderr.strip() or result.stdout.strip()
+    lines = detail.splitlines() or [f"exit status {result.returncode}"]
+    first, last = lines[0], lines[-1]
+    if (result.returncode == 125 and "no such image" in detail.lower()) or "docker.sock" in detail:
+        return []
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the LoRA adapter directory with {image}'s validator: {first}"]
+    if result.returncode in (125, 126, 127):
+        return [f"{node['name']}: cannot run {image}'s LoRA validator: {first}"]
+    if result.returncode == 124:
+        return [f"{node['name']}: {image}'s LoRA validator did not finish within {LORA_READER_TIMEOUT}"]
+    return [
+        f"{node['name']}: {image} cannot validate the LoRA adapter directory {path}: {last}; "
+        "the engine loads the adapter at startup, so it would not start"
+    ]
+
+
+def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
+    """The ``lora`` adapter directory on one node: present as a directory, matching
+    ``lora.sha256`` when pinned, and, on the head, one the profile image's own LoRA
+    validator accepts."""
+    source = cluster_recipe.lora_dir(cluster)
+    if source is None:
+        return []
+    path = host_path(cluster, source)
+    result = run_ssh(nodes, node, "test", "-d", path)
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the LoRA adapter directory: {result.stderr.strip()}"]
+    download = cluster_recipe.lora_download(cluster)
+    fix = f"run {download}" if download else f"place the adapter directory at {path}"
+    if result.returncode:
+        return [f"{node['name']}: LoRA adapter directory is missing or not a directory: {path}; {fix}"]
+    expected_sha = (cluster.get("lora") or {}).get("sha256")
+    if expected_sha:
+        weights_path = f"{path}/{cluster_recipe.LORA_WEIGHTS_FILE}"
+        sha_result = run_ssh(nodes, node, "sha256sum", weights_path)
+        if sha_result.returncode == 255:
+            return [f"{node['name']}: cannot check the LoRA adapter file: {sha_result.stderr.strip()}"]
+        if sha_result.returncode:
+            return [f"{node['name']}: LoRA adapter file is missing or unreadable: {weights_path}; {fix}"]
+        digest = sha_result.stdout.split()[0] if sha_result.stdout.split() else ""
+        if digest != expected_sha:
+            repair = f"remove {path} and {fix}" if download else f"replace {weights_path}"
+            return [
+                f"{node['name']}: LoRA adapter file {weights_path} has sha256 {digest}, "
+                f"not lora.sha256 {expected_sha}; {repair}"
+            ]
+    return lora_reader_problems(cluster, nodes, node, path) if node.get("head") else []
+
+
+_NODE_MODEL_CHECK = """
+import json, os, sys
+root = sys.argv[1]
+if not os.path.isdir(root):
+    print(json.dumps({"missing": root})); raise SystemExit(0)
+names = sorted(os.listdir(root))
+full = lambda n: os.path.join(root, n)
+dangling = [n for n in names if os.path.islink(full(n)) and not os.path.exists(full(n))]
+shards = [n for n in names if n.endswith(".safetensors") and os.path.isfile(full(n)) and os.path.getsize(full(n)) > 0]
+listed = []
+if os.path.isfile(full("model.safetensors.index.json")):
+    with open(full("model.safetensors.index.json"), encoding="utf-8") as handle:
+        listed = sorted(set(json.load(handle).get("weight_map", {}).values()))
+print(json.dumps({"config": os.path.isfile(full("config.json")), "shards": len(shards),
+                  "dangling": dangling, "absent": [n for n in listed if n not in shards]}))
+"""
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def node_model_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
+    """The selected model's snapshot on one node: present, with its config and every weight
+    shard. It reads names and sizes only and hashes nothing, so it costs a directory
+    listing; a download cut short or an older revision shows here, not at the start."""
+    if "models" not in cluster:
+        return []
+    path = host_path(cluster, cluster_recipe.model_snapshot(cluster))
+    result = run_ssh(nodes, node, "python3", "-c", _NODE_MODEL_CHECK, path)
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the model snapshot: {result.stderr.strip()}"]
+    download = cluster_recipe.model_download(cluster)
+    fix = (f"run `{download}` on the node" if download else f"copy the snapshot to {path}") + " (docs/setup.md, Model)"
+    try:
+        report = json.loads(result.stdout.strip())
+    except ValueError:
+        return [f"{node['name']}: cannot inspect the model snapshot at {path}: "
+                f"{result.stderr.strip() or result.stdout.strip()}"]
+    if "missing" in report:
+        return [f"{node['name']}: the model snapshot is missing: {path}; {fix}"]
+    problems = []
+    if not report.get("config"):
+        problems.append(f"{node['name']}: the model snapshot {path} has no config.json; {fix}")
+    if report.get("dangling"):
+        problems.append(f"{node['name']}: the model snapshot {path} links to files the cache does not hold "
+                        f"({_some(report['dangling'])}); {fix}")
+    if report.get("absent"):
+        problems.append(f"{node['name']}: the model snapshot {path} lacks weight shards its index lists "
+                        f"({_some(report['absent'])}); {fix}")
+    elif not report.get("shards"):
+        problems.append(f"{node['name']}: the model snapshot {path} holds no weight files; {fix}")
+    return problems
 
 
 def repository_revision(revision: str = "HEAD") -> str:

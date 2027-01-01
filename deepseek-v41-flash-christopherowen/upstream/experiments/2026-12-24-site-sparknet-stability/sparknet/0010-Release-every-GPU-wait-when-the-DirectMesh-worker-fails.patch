@@ -1,0 +1,71 @@
+From 508c21cefd14ffacc50d43260bed3b2f93669d43 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Release every GPU wait when the DirectMesh worker fails
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0009.
+Rationale:
+When an operation fails, the DirectMesh worker marked that operation done and
+exited. Up to 15 more can be queued, and the GPU's waits for those never
+returned: the step hung, so the host never reached the check that reports the
+failure. The worker now moves the done word of every slot past any sequence that
+can be queued. The waits compare a signed 64-bit difference, so UINT64_MAX would
+not release them. A worker that cannot be placed on its CPU releases them too.
+Quality: no change while nothing fails. After a failure the released steps have
+wrong sums, and the host raises before any output of theirs leaves the worker.
+Tests: tests/oneshot_sim queues 16 operations, fails the first, and expects all
+16 waits to end by the driver's comparison. The previous code times out there.
+Upstream status: local.
+---
+ sparknet/oneshot/_roce_proxy.c | 26 ++++++++++++++++++++------
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 1c514e1..6dcc7ba 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -5733,13 +5733,30 @@ static void mesh_ensure_worker_affinity(roce_mesh_t *m) {
+ #endif
+ }
+ 
++/* The worker is about to exit on a failure, and nothing else writes the done words: let
++ * go of every GPU wait on them, the failed operation's and those queued behind it, or
++ * the GPU would stay blocked and the host with it. The host reads ``failed`` after the
++ * step's GPU work and raises, so no output of the released steps is used.
++ *
++ * The driver's >= is a signed 64-bit difference, so UINT64_MAX would count as below
++ * every sequence. Half of the positive range above the failed one is past any that can
++ * be queued. */
++static void mesh_release_waits(roce_mesh_t *m, uint64_t seq) {
++    atomic_store_explicit(&m->failed, 1, memory_order_release);
++    for (uint32_t slot = 0; slot < ROCE_MESH_OP_RING_CAP; slot++) {
++        _Atomic uint64_t *done = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr +
++                                                      roce_mesh_worker_done_off(m->worker_ctrl_off, slot));
++        atomic_store_explicit(done, seq + (1ull << 62), memory_order_release);
++    }
++}
++
+ static void *mesh_worker_main(void *arg) {
+     roce_mesh_t *m = (roce_mesh_t *)arg;
++    uint64_t next_seq = 1u;
+     if (mesh_place_worker_thread(m) != 0) {
+-        atomic_store_explicit(&m->failed, 1, memory_order_release);
++        mesh_release_waits(m, next_seq);
+         return NULL;
+     }
+-    uint64_t next_seq = 1u;
+     uint64_t idle_spin_ns = configured_idle_spin_ns();
+     if (ROCE_MESH_PREFILL_SPIN_NS > idle_spin_ns) idle_spin_ns = ROCE_MESH_PREFILL_SPIN_NS;
+     uint64_t max_sleep_us = configured_idle_sleep_us();
+@@ -5782,10 +5799,7 @@ static void *mesh_worker_main(void *arg) {
+                 fprintf(stderr, "[sparknet-mesh rank=%d] op=%d seq=%llu failed: %s\n",
+                         m->rank, op.op_kind, (unsigned long long)next_seq, m->err);
+                 fflush(stderr);
+-                atomic_store_explicit(&m->failed, 1, memory_order_release);
+-                _Atomic uint64_t *done = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr +
+-                                                              roce_mesh_worker_done_off(m->worker_ctrl_off, slot));
+-                atomic_store_explicit(done, next_seq, memory_order_release);
++                mesh_release_waits(m, next_seq);
+                 atomic_store_explicit(&m->worker_done_seq, next_seq, memory_order_release);
+                 return NULL;
+             }

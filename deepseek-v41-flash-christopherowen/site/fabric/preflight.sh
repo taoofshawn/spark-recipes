@@ -9,8 +9,8 @@
 #   <fabric>/cluster.env                 topology, ring peers, NCCL SHAs, pins, digest
 #   <fabric>/$NETPLAN_DIR_REL/<node>/    the committed rendered expectation (two files/node)
 #   <fabric>/check_switchless_nccl.py    the NCCL artifact identity check
-# Nothing here reads a sibling recipe directory. This script is byte-identical in every
-# recipe; the two path keys in cluster.env are what differ.
+# Nothing here reads a sibling recipe directory. The fabric/host checks below are the shared
+# switchless contract (CONTRACT_DIGEST); checks marked "lane-specific" are this recipe's own.
 #
 # Checks, per node (SSH, read-only):
 #   1. the committed netplan == what the generator renders from cluster.env
@@ -18,6 +18,8 @@
 #   3. every fabric interface UP with its expected address
 #   4. the ping mesh across the ring's links, both PCIe views where addressed
 #   5. NCCL staging: the SHA(s) this recipe loads, verified as AArch64 ELF artifacts
+#   5b. clock sync: chrony, no systemd-timesyncd, no bare rtcsync — lane-specific, WARN only
+#   5c. IOMMU passthrough (H3): cmdline + CX7 identity — lane-specific, WARN only
 #   6. kernel + driver match the pins; version-locked packages are held
 #   7. docker reachable, rdma-core present, /dev/infiniband populated
 #   8. CONTRACT_DIGEST printed (must be identical in every switchless recipe)
@@ -217,18 +219,88 @@ for alias in "${ALIASES[@]}"; do
     fi
   done
 
-  # --- 6. kernel/driver pins + holds --------------------------------------------
+  # --- 5b. clock sync: chrony, not systemd-timesyncd, no bare rtcsync (lane-specific) --
+  # Report-only. `systemd-timesyncd`'s RTC write latched the GPU clock on EC 0x03000d07; the
+  # policy is this repo's (`configure-time-sync`), not the shared fabric contract.
+  # Anchor on a real directive: the stock chrony.conf ships `# rtcsync` commented out.
+  cs=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "systemctl is-active chrony 2>/dev/null; \
+     systemctl is-active systemd-timesyncd 2>/dev/null; \
+     systemctl is-enabled systemd-timesyncd 2>/dev/null || true; \
+     grep -lE '^[[:space:]]*rtcsync([[:space:]]|\$)' /etc/chrony/chrony.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.conf 2>/dev/null | wc -l" \
+    2>/dev/null | paste -sd' ' -)
+  read -r cstate tsact tsen crtc <<<"${cs:-unknown unknown unknown 0}"
+  if [ "$cstate" != active ]; then
+    warn "$alias: chrony is '${cstate}' — clock not synced (configure-time-sync)"
+  elif [ "$tsact" = active ] || [ "$tsen" = enabled ] || [ "$tsen" = enabled-runtime ]; then
+    warn "$alias: systemd-timesyncd is ${tsact}/${tsen} — its RTC write is the known EC clock-latch trigger; remove it (configure-time-sync)"
+  elif [ "${crtc:-0}" -gt 0 ]; then
+    warn "$alias: bare rtcsync is configured — the RTC write is the known EC clock-latch trigger; remove it"
+  else
+    log "$alias: chrony active, systemd-timesyncd absent/disabled, no bare rtcsync OK"
+  fi
+
+  # --- 5c. IOMMU passthrough (H3): cmdline + CX7 identity (lane-specific) -------------
+  # Report-only: H3 is a perf knob, not a serving precondition. The GRUB drop-in is this
+  # repo's (`site/fabric/scripts/node/etc/default/grub.d/zz-tp4-perf.cfg`); a reimage or OTA
+  # can drop it silently. `tp4-iommu.sh --status` remains the authoritative check.
+  io_devs=$(printf '%s' "${NCCL_IB_HCA:-rocep1s0f0,rocep1s0f1}" | tr ',' ' ')
+  iommu_tokens=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "tr ' ' '\n' < /proc/cmdline | grep -cx 'iommu.passthrough=1'" 2>/dev/null)
+  iommu_type=$(ssh "${SSH_OPTS[@]}" "$host" \
+    "for d in $io_devs; do cat /sys/class/infiniband/\$d/device/iommu_group/type 2>/dev/null || echo missing; done | sort -u | paste -sd, -" 2>/dev/null)
+  if [ "${iommu_tokens:-0}" -lt 1 ] || [ "$iommu_type" != identity ]; then
+    warn "$alias: H3 iommu passthrough incomplete (cmdline tokens ${iommu_tokens:-0}, CX7 type '${iommu_type:-unknown}') — re-run tp4-iommu.sh --apply and reboot"
+  else
+    log "$alias: H3 iommu passthrough OK (cmdline + CX7 identity)"
+  fi
+
+  # --- 6. host baseline: kernel, page size, kho, driver, saver, swap -----------------
   if [ "${PREFLIGHT_SKIP_HOST_PINS:-0}" = 1 ]; then
     log "$alias: host pin check skipped (PREFLIGHT_SKIP_HOST_PINS=1)"
   elif [ "${HAVE_PINS:-0}" = 1 ] && [ -n "${KERNEL:-}" ]; then
-    kr=$(ssh "${SSH_OPTS[@]}" "$host" "uname -r" 2>/dev/null)
-    dv=$(ssh "${SSH_OPTS[@]}" "$host" "nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1" 2>/dev/null)
-    [ "$kr" = "$KERNEL" ] && log "$alias: kernel $kr OK" \
-      || fail "$alias: kernel '${kr:-unknown}' != pinned $KERNEL (7.x breaks ring NCCL — do not upgrade)"
-    if [ -z "${DRIVER:-}" ] || [ "$dv" = "$DRIVER" ]; then
-      log "$alias: driver ${dv:-unknown} OK"
+    read -r kr ps cmd drv < <(ssh "${SSH_OPTS[@]}" "$host" \
+      "uname -r; getconf PAGESIZE; grep -q kho=off /proc/cmdline && echo kho=off || echo KHO-MISSING; nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1" \
+      2>/dev/null | paste -sd' ' -)
+    if [ "$kr" = "$KERNEL" ]; then
+      log "$alias: kernel $kr OK (64 KiB flavour)"
+      flavor=64k
+    elif [ -n "${KERNEL_FALLBACK:-}" ] && [ "$kr" = "$KERNEL_FALLBACK" ]; then
+      log "$alias: kernel $kr OK (retained 4 KiB fallback)"
+      flavor=4k
     else
-      fail "$alias: driver '$dv' != pinned $DRIVER"
+      fail "$alias: kernel '${kr:-unknown}' is neither pinned $KERNEL nor the retained fallback ${KERNEL_FALLBACK:-none} (upstream scripts/install-64k-kernel)"
+      flavor=unknown
+    fi
+    if [ "$flavor" = 64k ]; then
+      [ "$ps" = "$KERNEL_PAGE_SIZE" ] && log "$alias: page size $ps OK" \
+        || fail "$alias: page size '$ps' != $KERNEL_PAGE_SIZE (not the 64 KiB kernel)"
+    elif [ "$flavor" = 4k ]; then
+      [ "$ps" = 4096 ] && log "$alias: page size $ps OK (fallback)" \
+        || fail "$alias: page size '$ps' != 4096 on the 4 KiB fallback kernel"
+    fi
+    case " $cmd " in
+      *" $KERNEL_REQUIRED_CMDLINE "*) log "$alias: $KERNEL_REQUIRED_CMDLINE OK" ;;
+      *) fail "$alias: '$KERNEL_REQUIRED_CMDLINE' missing — RDMA registration and ~7.2 GiB of RAM; install nvidia-spark-grub-kho" ;;
+    esac
+    if [ -z "${DRIVER:-}" ] || [ "$drv" = "$DRIVER" ]; then
+      log "$alias: driver ${drv:-unknown} OK"
+    else
+      fail "$alias: driver '$drv' != pinned $DRIVER"
+    fi
+    if [ "$flavor" = 64k ]; then
+      ssh "${SSH_OPTS[@]}" "$host" \
+        "sudo -n dkms status -m $MEMORY_SAVER_PKG | grep -q '$MEMORY_SAVER_VER' &&
+         [ \"\$(cat /sys/module/nvidia_uvm/parameters/uvm_pack_sysmem_leaf_tables 2>/dev/null)\" = Y ] &&
+         swapon --show=NAME --noheadings | grep -qx /swap-64k.img" 2>/dev/null \
+        && log "$alias: memory saver + swap-64k OK" \
+        || fail "$alias: memory saver/swap incomplete (upstream docs/memory-profiles.md)"
+    else
+      ssh "${SSH_OPTS[@]}" "$host" \
+        "systemctl is-active --quiet spark-ds41f-kernel-memory.service &&
+         [ -n \"\$(swapon --show=NAME --noheadings)\" ]" 2>/dev/null \
+        && log "$alias: memory service active with a swap file OK (fallback kernel)" \
+        || warn "$alias: memory service/swap not verifiable on the fallback kernel"
     fi
     if [ -n "${KERNEL_PKGS:-}" ]; then
       holds=$(ssh "${SSH_OPTS[@]}" "$host" "apt-mark showhold 2>/dev/null | wc -l" 2>/dev/null)

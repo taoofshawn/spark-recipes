@@ -100,7 +100,7 @@ thermal zone below 55 °C.
 - The bench report's `cooling` section records each node's start and final
   temperature, whether it was cooled, and for how long.
 - `--cool-below` changes the threshold (0 skips the check). `--cool-timeout`
-  (default 600 s) bounds the wait; a node that cannot cool aborts the bench.
+  (default 900 s) bounds the wait; a node that cannot cool aborts the bench.
 - `scripts/lab.py` kernel jobs apply the same check to their nodes before
   replaying.
 
@@ -175,13 +175,14 @@ made to production between releases anyway is recorded in that release's manifes
 spark-ds41f-1025's 16 MP image limit and triangle budget are. Tests of how recipes resolve
 use `tests/fixtures/cluster.json`, not the production recipe, so a promotion leaves them alone.
 
-Owner-requested image admission defaults and response-reporting flags may be
-recorded after release in `manifests/runtime-defaults/`, with the baseline,
-reason, exact before/after serving-option values or added reporting flags and
+Owner-requested image admission defaults, response-reporting flags and site-location
+fields (`host.home`, which names where a site keeps its files and nothing a release
+serves) may be recorded after release in `manifests/runtime-defaults/`, with the baseline,
+reason, exact before/after values or added reporting flags and
 qualification limits. `config/cluster.json` remains the runtime authority.
 These append-only records do not rewrite frozen release recipes, baselines or
 benchmark evidence, and do not qualify the new limit. The release-integrity
-check accepts only recorded image-admission and reporting-flag changes.
+check accepts only recorded image-admission, reporting-flag and `host.home` changes.
 
 Rollback is a new coordinated deployment of the previous promoted commit. It is
 not an ad hoc reconstruction from shell history.

@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import fcntl
-import hashlib
 import json
 import math
 import os
 import shlex
-import shutil
 import signal
 import socket
 import subprocess
@@ -33,11 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLUSTER_CONFIG = "config/cluster.json"
 sys.path.insert(0, str(ROOT / "scripts"))
-import source_labels
 import kernel_backend
-import kernel_readiness
 import topology
-import recipe as cluster_recipe
 
 from .config import *  # noqa: F401,F403
 from .doctor import *  # noqa: F401,F403
@@ -278,12 +272,40 @@ class MemoryWatch:
 # below COOL_BELOW_C. If any node is above it, all of them run at the maximum
 # fan floor of dgx-spark-fan-control until the last one is below it, then
 # their fans return to their usual control (the dgx-fan-control service's
-# curve, or firmware automatic) before measuring.
-COOL_BELOW_C = 55.0
-COOL_TIMEOUT_S = 600.0
+# curve, or firmware automatic) before measuring. Back-to-back boots start at
+# 49.5-51.5 C after passive cooldown and droop 6-9 MHz below cold boots (45-47 C),
+# while every dgx and spaceport node clears < 49.0 C at fan floor 12 well within
+# COOL_TIMEOUT_S.
+COOL_BELOW_C = 49.0
+COOL_TIMEOUT_S = 900.0
 COOL_POLL_S = 5.0
 FAN_SERVICE = "dgx-fan-control.service"
 HOTTEST_ZONE_QUERY = "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1"
+
+# Before initiating a warm reboot, every node must cool below COOL_BELOW_C,
+# dwell at least REBOOT_MIN_COOL_S so residual board/VRM/NIC heat soak conducts
+# out, and return to NVIDIA automatic fan control (service stopped, floor state 0)
+# with measured dgx_ec_fan tachometers spun down into their low idle range
+# (0 < fan1 <= 3400 RPM, 0 < fan2 <= 4800 RPM; idle is ~2700 / 4185 RPM and
+# state 2+ floors start at 3600 RPM). Warm-rebooting hot nodes with elevated EC
+# fan and thermal traffic risks leaving GB10 latched at its 20 W failsafe clock.
+REBOOT_MIN_COOL_S = 120.0
+REBOOT_FAN1_LOW_MAX_RPM = 3400
+REBOOT_FAN2_LOW_MAX_RPM = 4800
+REBOOT_BOOT_TIMEOUT_S = 600.0
+REBOOT_THERMAL_FAN_QUERY = (
+    "t=$(awk '$1+0 > 0 && $1+0 <= 200000 && $1+0 > m { m = $1+0 } END { if (m > 0) print m }' "
+    "/sys/class/thermal/thermal_zone*/temp 2>/dev/null); "
+    f"if systemctl is-active --quiet {FAN_SERVICE} 2>/dev/null; then svc=1; else svc=0; fi; "
+    "fl=; for d in /sys/class/thermal/cooling_device*; do "
+    '[ "$(cat "$d/type" 2>/dev/null)" = dgx_ec_fan_floor ] && fl=$(cat "$d/cur_state" 2>/dev/null) && break; '
+    "done; "
+    "f1=; f2=; for d in /sys/class/hwmon/hwmon*; do "
+    'if [ "$(cat "$d/name" 2>/dev/null)" = dgx_ec_fan ]; then '
+    'f1=$(cat "$d/fan1_input" 2>/dev/null); f2=$(cat "$d/fan2_input" 2>/dev/null); break; fi; '
+    "done; "
+    'printf "temp_mc=%s\\nservice=%s\\nfloor=%s\\nfan1=%s\\nfan2=%s\\n" "$t" "$svc" "$fl" "$f1" "$f2"'
+)
 
 
 def hottest_zone_c(nodes: dict, node: dict) -> float | None:
@@ -350,11 +372,15 @@ def cool_nodes(
 
     When any node is at or above the threshold, every target gets the maximum
     fan floor until the last one is below it, so the wait cools them all. Each
-    node's usual fan control then returns. Raises RuntimeError when a node
-    cannot be read or does not cool within timeout_s; the fans are restored on
-    every path.
+    node's usual fan control then returns. A node without the fan-floor control
+    (not installed, or a site with host.fan_control false) cools at its own
+    fans' pace: the wait is the same, and when such a node is still warm after
+    timeout_s the run goes on with a warning, since nothing more can cool it.
+    Raises RuntimeError when a node cannot be read, when an installed fan
+    control cannot select its floor, or when nodes that all have the floor do
+    not cool within timeout_s; the fans are restored on every path.
     """
-    if below_c <= 0 or not targets or not fan_control:
+    if below_c <= 0 or not targets:
         return []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
         def readings() -> list[float | None]:
@@ -371,13 +397,27 @@ def cool_nodes(
         if all(value < below_c for value in temperatures):
             return records
         hot = ", ".join(f"{r['node']} {r['start_c']:.1f} C" for r in records if r["start_c"] >= below_c)
-        print(f"cooling: {hot}; every node at fan floor 12 until all are below {below_c:g} C", flush=True)
-        controls = list(pool.map(lambda node: take_fan_control(nodes, node), targets))
+        if fan_control:
+            controls = list(pool.map(lambda node: take_fan_control(nodes, node), targets))
+        else:
+            controls = [{"service": False, "floor": False} for _ in targets]
+        passive = [node["name"] for node, control in zip(targets, controls) if not control["floor"]]
+        if not passive:
+            print(f"cooling: {hot}; every node at fan floor 12 until all are below {below_c:g} C", flush=True)
+        elif len(passive) == len(targets):
+            print(f"cooling: {hot}; no fan control here, waiting until all are below {below_c:g} C", flush=True)
+        else:
+            print(f"cooling: {hot}; fan floor 12 where it is installed ({', '.join(passive)} "
+                  f"without fan control) until all are below {below_c:g} C", flush=True)
         began = time.monotonic()
+        timed_out = False
         try:
-            missing = [node["name"] for node, control in zip(targets, controls) if not control["floor"]]
-            if missing and any(control["floor"] or control["service"] for control in controls):
-                raise RuntimeError(f"cannot select maximum fan floor on {', '.join(missing)}")
+            # An installed service whose floor cannot be selected is a broken fan control,
+            # not an absent one.
+            broken = [node["name"] for node, control in zip(targets, controls)
+                      if control["service"] and not control["floor"]]
+            if broken:
+                raise RuntimeError(f"cannot select maximum fan floor on {', '.join(broken)}")
             while not all(value is not None and value < below_c for value in temperatures):
                 if time.monotonic() - began > timeout_s:
                     still = ", ".join(
@@ -385,7 +425,12 @@ def cool_nodes(
                         for node, value in zip(targets, temperatures)
                         if value is None or value >= below_c
                     )
-                    raise RuntimeError(f"still at or above {below_c:g} C after {timeout_s:g} s: {still}")
+                    if not passive:
+                        raise RuntimeError(f"still at or above {below_c:g} C after {timeout_s:g} s: {still}")
+                    timed_out = True
+                    print(f"WARN: cooling: still at or above {below_c:g} C after {timeout_s:g} s without fan "
+                          f"control on {', '.join(passive)}: {still}; measuring from there", flush=True)
+                    break
                 time.sleep(poll_s)
                 temperatures = readings()
         finally:
@@ -396,19 +441,352 @@ def cool_nodes(
             for record, value, control, result in zip(records, temperatures, controls, restored):
                 record.update(cooled=True, seconds=seconds, final_c=value,
                               fan_floor=12 if control["floor"] else None, restored=result)
+                if timed_out:
+                    record["timed_out"] = True
             failed = [f"{node['name']}: {result}" for node, result in zip(targets, restored)
                       if str(result).startswith("FAILED")]
             if failed:
                 raise RuntimeError("cannot restore fan control: " + "; ".join(failed))
     print("cooling: " + ", ".join(f"{r['node']} {r['final_c']:.1f} C" for r in records)
-          + f" after {seconds:g} s; fans restored", flush=True)
+          + f" after {seconds:g} s" + ("; fans restored" if len(passive) < len(targets) else ""), flush=True)
+    return records
+
+
+def parse_reboot_thermal_fan(text: str) -> dict | None:
+    """Decode one REBOOT_THERMAL_FAN_QUERY sample, or None if thermal zones are unreadable."""
+    fields: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        key, sep, value = raw_line.strip().partition("=")
+        if sep:
+            fields[key] = value.strip()
+    if "temp_mc" not in fields or not fields["temp_mc"]:
+        return None
+    try:
+        temp_mc = int(fields["temp_mc"])
+    except ValueError:
+        return None
+    if not (0 < temp_mc <= 200_000):
+        return None
+
+    def optional_int(key: str) -> tuple[bool, int | None]:
+        raw = fields.get(key, "")
+        if not raw:
+            return True, None
+        try:
+            return True, int(raw)
+        except ValueError:
+            return False, None
+
+    ok_floor, floor_state = optional_int("floor")
+    ok_fan1, fan1_rpm = optional_int("fan1")
+    ok_fan2, fan2_rpm = optional_int("fan2")
+    if not (ok_floor and ok_fan1 and ok_fan2):
+        return None
+    return {
+        "temp_c": temp_mc / 1000.0,
+        "service_active": fields.get("service") == "1",
+        "floor_state": floor_state,
+        "fan1_rpm": fan1_rpm,
+        "fan2_rpm": fan2_rpm,
+    }
+
+
+def node_reboot_thermal_fan(nodes: dict, node: dict) -> dict | None:
+    """Read one node's hottest thermal zone, fan service state, EC floor and fan RPMs."""
+    result = run_ssh(nodes, node, "sh", "-c", REBOOT_THERMAL_FAN_QUERY)
+    if result.returncode:
+        return None
+    return parse_reboot_thermal_fan(result.stdout)
+
+
+def fan_is_low(
+    state: dict,
+    *,
+    require_automatic_policy: bool = True,
+    fan1_max_rpm: int = REBOOT_FAN1_LOW_MAX_RPM,
+    fan2_max_rpm: int = REBOOT_FAN2_LOW_MAX_RPM,
+) -> bool:
+    """Whether a node's fans are in their low automatic idle state (and not stopped at 0 RPM)."""
+    if require_automatic_policy:
+        if state.get("service_active"):
+            return False
+        if state.get("floor_state") not in (None, 0):
+            return False
+    fan1 = state.get("fan1_rpm")
+    if fan1 is not None and not (0 < fan1 <= fan1_max_rpm):
+        return False
+    fan2 = state.get("fan2_rpm")
+    if fan2 is not None and not (0 < fan2 <= fan2_max_rpm):
+        return False
+    return True
+
+
+def describe_reboot_thermal_fan(name: str, state: dict | None, *, fan_control: bool = True) -> str:
+    """Human-readable thermal and fan summary for reboot plans and errors."""
+    if state is None:
+        return f"{name} unreadable"
+    parts = []
+    if state.get("service_active"):
+        parts.append("service active")
+    if state.get("floor_state") is not None:
+        parts.append(f"state {state['floor_state']}/12")
+    if state.get("fan1_rpm") is not None or state.get("fan2_rpm") is not None:
+        f1 = state["fan1_rpm"] if state.get("fan1_rpm") is not None else "?"
+        f2 = state["fan2_rpm"] if state.get("fan2_rpm") is not None else "?"
+        stopped = (state.get("fan1_rpm") == 0) or (state.get("fan2_rpm") == 0)
+        low = fan_is_low(state, require_automatic_policy=False)
+        tag = "stopped" if stopped else ("low" if low else "elevated")
+        parts.append(f"fans {f1}/{f2} RPM ({tag})")
+    elif not parts:
+        parts.append("no dgx_ec_fan telemetry")
+    return f"{name} {state['temp_c']:.1f} C ({', '.join(parts)})"
+
+
+def prepare_fan_for_reboot(
+    nodes: dict,
+    node: dict,
+    state: dict,
+    *,
+    fan_control: bool = True,
+) -> str | None:
+    """Stop dgx-fan-control.service and select NVIDIA automatic fan control (state 0/12).
+
+    Leaving the userland daemon stopped and the EC floor at 0 avoids Arm FF-A EC
+    writes during shutdown and lets firmware thermal hysteresis spin both fans
+    down to their low idle state before systemctl reboot runs.
+    """
+    if not fan_control:
+        return None
+    has_service = bool(state.get("service_active"))
+    has_floor = state.get("floor_state") is not None
+    if not has_service and not has_floor:
+        return None
+    if has_service or run_ssh(nodes, node, "systemctl", "is-active", "--quiet", FAN_SERVICE).returncode == 0:
+        if run_ssh(nodes, node, "sudo", "-n", "systemctl", "stop", FAN_SERVICE).returncode:
+            return f"FAILED: stop {FAN_SERVICE}"
+    if has_floor or has_service:
+        if run_ssh(nodes, node, "sudo", "-n", "dgx-fan-control", "automatic").returncode:
+            return "FAILED: automatic"
+        return "automatic"
+    return None
+
+
+def cool_for_reboot(
+    nodes: dict,
+    targets: list[dict],
+    below_c: float = COOL_BELOW_C,
+    timeout_s: float = COOL_TIMEOUT_S,
+    *,
+    min_cool_s: float = REBOOT_MIN_COOL_S,
+    poll_s: float = COOL_POLL_S,
+    fan_control: bool = True,
+) -> list[dict]:
+    """Cool every target node and settle fans into the low state before a warm reboot.
+
+    Enforces three simultaneous conditions across every target node before
+    allowing a reboot:
+    1. Every node's hottest thermal zone is strictly below ``below_c`` (default 49 C,
+       when ``below_c > 0``), actively pre-cooling at fan floor 12 to ``below_c - 1 C``
+       first whenever any node starts warm and ``fan_control`` is enabled.
+    2. ``dgx-fan-control.service`` is stopped, the EC floor is returned to ``0``
+       (NVIDIA automatic), and measured ``dgx_ec_fan`` tachometers have spun down to
+       the low idle state (``0 < fan1 <= 3400 RPM``, ``0 < fan2 <= 4800 RPM``).
+    3. At least ``min_cool_s`` seconds (default 120 s) have elapsed so deep board,
+       VRM and ConnectX-7 thermal mass conducts out and EC fan hysteresis settles,
+       including on nodes without ``dgx_ec_fan`` telemetry.
+
+    Unlike ``cool_nodes`` before a measurement, a timeout here always raises
+    ``RuntimeError`` (even on passive nodes) so a hot node is never warm-rebooted.
+    """
+    min_cool_s = max(0.0, float(min_cool_s))
+    if not targets or (below_c <= 0 and min_cool_s <= 0 and not fan_control):
+        return []
+    began = time.monotonic()
+    active_target_c = max(35.0, below_c - 1.0) if below_c > 0 else 0.0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        def read_all() -> list[dict | None]:
+            return list(pool.map(lambda node: node_reboot_thermal_fan(nodes, node), targets))
+
+        def check_readable(states: list[dict | None]) -> list[dict]:
+            unreadable = [node["name"] for node, state in zip(targets, states) if state is None]
+            if unreadable:
+                raise RuntimeError(f"cannot read thermal/fan state of {', '.join(unreadable)}")
+            return [state for state in states if state is not None]
+
+        states = check_readable(read_all())
+        start_temps = [state["temp_c"] for state in states]
+        prepared_modes: list[str | None] = [None] * len(targets)
+        used_floor = [False] * len(targets)
+
+        def precool_and_set_automatic(current: list[dict]) -> list[dict]:
+            nonlocal prepared_modes
+            if fan_control and below_c > 0 and any(state["temp_c"] >= below_c for state in current):
+                hot = ", ".join(
+                    f"{node['name']} {state['temp_c']:.1f} C"
+                    for node, state in zip(targets, current)
+                    if state["temp_c"] >= below_c
+                )
+                controls = list(pool.map(lambda node: take_fan_control(nodes, node), targets))
+                for idx, control in enumerate(controls):
+                    if control["floor"]:
+                        used_floor[idx] = True
+                try:
+                    broken = [
+                        node["name"]
+                        for node, state, control in zip(targets, current, controls)
+                        if (control["service"] or state["floor_state"] is not None) and not control["floor"]
+                    ]
+                    if broken:
+                        raise RuntimeError(f"cannot select maximum fan floor on {', '.join(broken)}")
+                    if any(control["floor"] for control in controls):
+                        print(
+                            f"reboot cooling: {hot}; fan floor 12 until below {active_target_c:g} C "
+                            "before automatic spin-down",
+                            flush=True,
+                        )
+                    while not all(
+                        state["temp_c"] < (active_target_c if control["floor"] else below_c)
+                        for state, control in zip(current, controls)
+                    ):
+                        if time.monotonic() - began > timeout_s:
+                            still = ", ".join(
+                                describe_reboot_thermal_fan(node["name"], state, fan_control=fan_control)
+                                for node, state in zip(targets, current)
+                            )
+                            raise RuntimeError(
+                                f"reboot cooling timed out after {timeout_s:g} s during active pre-cool: {still}"
+                            )
+                        time.sleep(poll_s)
+                        current = check_readable(read_all())
+                finally:
+                    synthetic = [
+                        {
+                            **state,
+                            "service_active": state["service_active"] or control["service"],
+                            "floor_state": 12 if control["floor"] else state["floor_state"],
+                        }
+                        for state, control in zip(current, controls)
+                    ]
+                    prepared_modes = list(
+                        pool.map(
+                            lambda pair: prepare_fan_for_reboot(
+                                nodes, pair[0], pair[1], fan_control=fan_control
+                            ),
+                            zip(targets, synthetic),
+                        )
+                    )
+                    failed = [
+                        f"{node['name']}: {mode}"
+                        for node, mode in zip(targets, prepared_modes)
+                        if str(mode).startswith("FAILED")
+                    ]
+                    if failed:
+                        raise RuntimeError("cannot return fans to automatic before reboot: " + "; ".join(failed))
+                return check_readable(read_all())
+
+            prepared_modes = list(
+                pool.map(
+                    lambda pair: prepare_fan_for_reboot(nodes, pair[0], pair[1], fan_control=fan_control),
+                    zip(targets, current),
+                )
+            )
+            failed = [
+                f"{node['name']}: {mode}"
+                for node, mode in zip(targets, prepared_modes)
+                if str(mode).startswith("FAILED")
+            ]
+            if failed:
+                raise RuntimeError("cannot return fans to automatic before reboot: " + "; ".join(failed))
+            if any(mode is not None for mode in prepared_modes):
+                return check_readable(read_all())
+            return current
+
+        states = precool_and_set_automatic(states)
+
+        def node_ready(state: dict) -> bool:
+            temp_ok = below_c <= 0 or state["temp_c"] < below_c
+            fan_ok = fan_is_low(state, require_automatic_policy=fan_control)
+            return temp_ok and fan_ok
+
+        elapsed = time.monotonic() - began
+        if not (elapsed >= min_cool_s and all(node_ready(state) for state in states)):
+            summary = ", ".join(
+                describe_reboot_thermal_fan(node["name"], state, fan_control=fan_control)
+                for node, state in zip(targets, states)
+            )
+            clauses = []
+            if below_c > 0:
+                clauses.append(f"below {below_c:g} C")
+            clauses.append("fans in low automatic state")
+            if min_cool_s > 0:
+                clauses.append(f">= {min_cool_s:g} s settle dwell")
+            print(f"reboot cooling: {summary}; waiting for {', '.join(clauses)}", flush=True)
+
+        while True:
+            elapsed = time.monotonic() - began
+            ready_flags = [node_ready(state) for state in states]
+            if elapsed >= min_cool_s and all(ready_flags):
+                break
+            if elapsed > timeout_s:
+                still = ", ".join(
+                    describe_reboot_thermal_fan(node["name"], state, fan_control=fan_control)
+                    for node, state in zip(targets, states)
+                )
+                raise RuntimeError(
+                    f"nodes not cool and fan-low for reboot after {elapsed:.1f} s "
+                    f"(limit {timeout_s:g} s, min dwell {min_cool_s:g} s): {still}"
+                )
+            if (
+                fan_control
+                and below_c > 0
+                and any(
+                    (state["floor_state"] is not None or state["service_active"]) and state["temp_c"] >= below_c
+                    for state in states
+                )
+            ):
+                states = precool_and_set_automatic(states)
+                continue
+            wait_s = min(poll_s, max(0.1, min_cool_s - elapsed)) if all(ready_flags) else poll_s
+            time.sleep(wait_s)
+            states = check_readable(read_all())
+
+        seconds = round(time.monotonic() - began, 1)
+        records = [
+            {
+                "node": node["name"],
+                "start_c": start_c,
+                "final_c": state["temp_c"],
+                "seconds": seconds,
+                "min_cool_s": min_cool_s,
+                "fan_floor": 12 if floor_used else None,
+                "prepared": prepared,
+                "floor_state": state["floor_state"],
+                "fan1_rpm": state["fan1_rpm"],
+                "fan2_rpm": state["fan2_rpm"],
+                "fan_low": fan_is_low(state, require_automatic_policy=fan_control),
+            }
+            for node, start_c, state, floor_used, prepared in zip(
+                targets, start_temps, states, used_floor, prepared_modes
+            )
+        ]
+    print(
+        "reboot cooling: "
+        + ", ".join(
+            describe_reboot_thermal_fan(node["name"], state, fan_control=fan_control)
+            for node, state in zip(targets, states)
+        )
+        + f" after {seconds:g} s; ready to reboot",
+        flush=True,
+    )
     return records
 
 
 # A benchmark measures under one fan policy whatever a site serves with: the
 # dgx-fan-control service's performance curve, started where it is installed but
-# not running and stopped again afterwards. A node that cannot run it stops the
-# benchmark, because its numbers would not be comparable.
+# not running and stopped again afterwards. A node whose installed service does not
+# start stops the benchmark; a node without fan control is measured with a warning,
+# and its numbers are not comparable with a reference that ran the curve.
 def start_fan_curve(nodes: dict, targets: list[dict],
                     fan_control: bool = True) -> list[dict]:
     """Run the dgx-fan-control performance curve on every target for a benchmark."""
@@ -447,6 +825,12 @@ def start_fan_curve(nodes: dict, targets: list[dict],
             states.append(f"{record['node']} failed to start: {record['error']}")
     print("fan curve: " + ", ".join(states), flush=True)
     return records
+
+
+def fan_curve_failed(records: list[dict]) -> bool:
+    """Whether an installed fan service did not start. A node without the service has no
+    fan control to run: it is reported and measured as it is."""
+    return any(record["service"] == "inactive" and not record["started"] for record in records)
 
 
 def fan_curve_problems(records: list[dict]) -> list[str]:
@@ -507,6 +891,29 @@ def bench_identity(cluster: dict, nodes: dict, config_name: str, config_path: Pa
         "sonar": sonar.revision(),
         "nodes": {},
     }
+    glp = cluster.get("glp")
+    if isinstance(glp, dict) and glp:
+        glp_identity = {
+            "served_model_name": glp.get("served_model_name"),
+            "repo": glp.get("repo"),
+            "revision": glp.get("revision"),
+            "file": glp.get("file"),
+            "sha256": glp.get("sha256"),
+            "alpha": glp.get("alpha"),
+            "generation_defaults": glp.get("generation_defaults"),
+            "boot_lines": [],
+        }
+        head = next((node for node in nodes["nodes"] if node.get("head")), nodes["nodes"][0])
+        logs = run_ssh(
+            nodes,
+            head,
+            "sh",
+            "-c",
+            f"docker logs {shlex.quote(name)} 2>&1 | grep -E 'GLP (file|steering on)' | head -n 4 || true",
+        )
+        if logs.returncode == 0 and logs.stdout.strip():
+            glp_identity["boot_lines"] = [line.strip() for line in logs.stdout.splitlines() if line.strip()]
+        identity["glp"] = glp_identity
     for node in nodes["nodes"]:
         container = run_ssh(nodes, node, "docker", "inspect", "--format", "{{.Image}} {{.State.StartedAt}}", name)
         checkout = run_ssh(nodes, node, "git", "-C", repository_path(cluster), "rev-parse", "HEAD")
@@ -538,13 +945,12 @@ BENCH_SHAPE = ("nodes", "transport", "kernel_backend")
 
 def bench_shape(identity: dict) -> dict:
     """The node count, transport and kernel family a report's identity records.
-    None marks a field it does not record; reports from before r6 omit
-    kernel_backend, which then means B12X."""
+    None marks a field it does not record."""
     nodes = (identity.get("topology") or {}).get("nodes")
     return {
         "nodes": len(nodes) if nodes else None,
         "transport": identity.get("transport"),
-        "kernel_backend": identity.get("kernel_backend", kernel_backend.DEFAULT),
+        "kernel_backend": identity.get("kernel_backend"),
     }
 
 
@@ -709,7 +1115,8 @@ def suite_reference(args: argparse.Namespace, cluster: dict, nodes: dict, defini
     return path, None
 
 
-def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path) -> int:
+def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path,
+                fan_control: bool) -> int:
     """Run a Sonar suite (config/suites/<name>.json, a Sonar built-in, or a JSON file) on the
     live service under every bench's conditions: the nodes cooled, the fan performance curve
     running, memory and temperatures watched (a breach stops the run), and the deployment's
@@ -768,14 +1175,14 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
     try:
         try:
             conditions["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                                               fan_control=fan_control_enabled(cluster))
+                                               fan_control=fan_control)
         except RuntimeError as error:
             print(f"ERROR: cooling failed: {error}")
             return SUITE_REFUSED
-        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control_enabled(cluster))
+        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         missing_curve = fan_curve_problems(conditions["fan_curve"])
         if missing_curve:
-            if not args.allow_mismatch and not all(r["service"] == "absent" for r in conditions["fan_curve"]):
+            if not args.allow_mismatch and fan_curve_failed(conditions["fan_curve"]):
                 print("ERROR: the fan performance curve is not running everywhere: " + "; ".join(missing_curve))
                 return SUITE_REFUSED
             for problem in missing_curve:
@@ -818,6 +1225,18 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
         conditions["thermal"] = memory.thermal_summary()
         conditions["memory"] = memory.close()
         conditions["halted"] = halted[0] if halted else None
+        if getattr(args, "cool_for_reboot", False):
+            try:
+                conditions["reboot_cooling"] = cool_for_reboot(
+                    nodes,
+                    nodes["nodes"],
+                    args.cool_below,
+                    args.cool_timeout,
+                    min_cool_s=getattr(args, "cool_dwell", REBOOT_MIN_COOL_S),
+                    fan_control=fan_control,
+                )
+            except RuntimeError as error:
+                conditions["reboot_cooling_error"] = str(error)
         (output / "conditions.json").write_text(json.dumps(conditions, indent=1) + "\n", encoding="utf-8")
     for name, thermal in conditions["thermal"].items():
         if thermal.get("thermal_slowdown_ms"):
@@ -825,6 +1244,9 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
             code = code or SUITE_FAILED
     for failure in conditions["fan_stop_failures"]:
         print(f"WARN: {failure}")
+    if conditions.get("reboot_cooling_error"):
+        print(f"ERROR: reboot cooling failed: {conditions['reboot_cooling_error']}")
+        code = code or SUITE_FAILED
     if reference_path:
         sonar.run("compare", str(reference_path), str(output))
         print(f"reference: {reference_path}")
@@ -833,9 +1255,11 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
 
 def command_bench(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
+    # Read once: cooling and the fan curve, here and in a suite run, take this.
+    fan_control = fan_control_enabled(cluster)
     config_path, config_name = cluster_config_path(args)
     if args.suite:
-        return bench_suite(args, cluster, nodes, config_name, config_path)
+        return bench_suite(args, cluster, nodes, config_name, config_path, fan_control)
     try:
         matrix = sonar.module("matrix")
     except sonar.SonarUnavailable as error:
@@ -846,6 +1270,8 @@ def command_bench(args: argparse.Namespace) -> int:
     args.max_model_len = int(serve_arg(cluster, "--max-model-len"))
     args.reasoning_off = sonar.REASONING_OFF
     max_seqs = int(serve_arg(cluster, "--max-num-seqs") or 1)
+    if args.concurrency is None:
+        args.concurrency = [c for c in (1, 2, 4, 8, 16, 32) if c <= max_seqs]
     suites = matrix.prepare(args, max_seqs)
     floor_gib = float(cluster["host"]["memguard_gib"]) + 1
 
@@ -936,7 +1362,7 @@ def command_bench(args: argparse.Namespace) -> int:
         try:
             records = cool_nodes(
                 nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                fan_control=fan_control_enabled(cluster),
+                fan_control=fan_control,
             )
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed ({phase}): {error}") from error
@@ -950,15 +1376,14 @@ def command_bench(args: argparse.Namespace) -> int:
     try:
         try:
             report["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below,
-                                           args.cool_timeout, fan_control=fan_control_enabled(cluster))
+                                           args.cool_timeout, fan_control=fan_control)
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed: {error}") from error
-        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"],
-                                              fan_control=fan_control_enabled(cluster))
+        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         save()
         missing_curve = fan_curve_problems(report["fan_curve"])
         if missing_curve:
-            if not args.allow_mismatch and not all(r["service"] == "absent" for r in report["fan_curve"]):
+            if not args.allow_mismatch and fan_curve_failed(report["fan_curve"]):
                 raise BenchAbort("the fan performance curve is not running everywhere: " + "; ".join(missing_curve))
             for problem in missing_curve:
                 print(f"WARN: {problem}", flush=True)
@@ -977,6 +1402,18 @@ def command_bench(args: argparse.Namespace) -> int:
         report["thermal"] = memory.thermal_summary()
         report["memory"] = memory.close()
         report["discarded_samples"] = bench.discarded
+        if getattr(args, "cool_for_reboot", False):
+            try:
+                report["reboot_cooling"] = cool_for_reboot(
+                    nodes,
+                    nodes["nodes"],
+                    args.cool_below,
+                    args.cool_timeout,
+                    min_cool_s=getattr(args, "cool_dwell", REBOOT_MIN_COOL_S),
+                    fan_control=fan_control,
+                )
+            except RuntimeError as error:
+                report["reboot_cooling_error"] = str(error)
         report["finished_utc"] = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         save()
 
@@ -985,6 +1422,8 @@ def command_bench(args: argparse.Namespace) -> int:
     failures = matrix.failures(report)
     failures.extend(f"regression: {item}" for item in regressions)
     failures.extend(f"fan curve: {item}" for item in fan_failures)
+    if report.get("reboot_cooling_error"):
+        failures.append(f"reboot cooling: {report['reboot_cooling_error']}")
     if reference_path:
         print(f"reference: {report['reference']}")
     for failure in failures:

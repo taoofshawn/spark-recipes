@@ -89,11 +89,9 @@ REQUEST = Path.home() / "spark-request.json"
 LEGACY_HOLD = Path.home() / "spark3-hold.json"
 LEGACY_REQUEST = Path.home() / "spark3-request.json"
 HOLDER_PREFIX = "spark-lab"
-# The image's source trees (vLLM, B12X) live under its candidate root: /opt/spark-ds41f/candidate
+# The image's source trees (vLLM) live under its candidate root: /opt/spark-ds41f/candidate
 # from the release after spark-ds41f-1022, /opt/spark3/candidate in the images before it.
 SOURCE_ROOTS = ("/opt/spark-ds41f/candidate", "/opt/spark3/candidate")
-# The GPU's DRM card by PCI path, as the serving container mounts it for the display carve-out.
-DRM_CARD = "/dev/dri/by-path/pci-000f:01:00.0-card"
 DEFAULT_MINUTES = 0  # no time cap: a window ends when its work is done or it is asked for
 HEARTBEAT_MAX_AGE = 900
 # The profile a window restores; main() sets it from --production-config or the open window's hold.
@@ -132,7 +130,7 @@ PROFILES = {
 _DETERMINISM = "scripts/sonar_determinism.py"
 PROFILES["release"] = {
     "bench_args": ["--suites", "quality,decode,prefill", "--min-samples", "5", "--max-samples", "10",
-                   "--precision", "2", "--concurrency", "1,2,4,8,16", "--decode-cases", "prose,code",
+                   "--precision", "2", "--concurrency", "1,2,4,8,16,32", "--decode-cases", "prose,code",
                    "--prefill-text", "source", "--prefill-sizes", "1024,32768,131072,262144,524288,1000000",
                    "--prefill-repeats", "3", "--compare", "none"],
     "extras": [(_DETERMINISM, ["--tokens", "192", "--long-lines", "700", "--wide"], "determinism"),
@@ -140,7 +138,7 @@ PROFILES["release"] = {
                # One stream: twelve prompts one at a time (distinct_streams.py --streams 1 is one prompt).
                ("scripts/sonar_single.py", ["--tokens", "256", "--prompts", "12"], "c1-distinct"),
                *[("scripts/distinct_streams.py", ["--streams", str(n), "--samples", str(s), "--tokens", "256"],
-                  f"c{n}-distinct") for n, s in ((4, 3), (8, 4), (16, 4))],
+                  f"c{n}-distinct") for n, s in ((4, 3), (8, 4), (16, 4), (32, 4))],
                ("scripts/sonar_ttft.py", ["--reps", "3"], "ttft"),
                ("scripts/sonar_mixed.py", ["--rounds", "3"], "mixed")],
     "table": "scripts/release_table.py",
@@ -148,9 +146,10 @@ PROFILES["release"] = {
 # TP3's recipe limits: eight streams, 1M context (sizes below max-model-len - 64).
 PROFILES["release-tp3"] = {
     **PROFILES["release"],
-    "bench_args": [{"1,2,4,8,16": "1,2,4,8"}.get(a, a)
+    "bench_args": [{"1,2,4,8,16,32": "1,2,4,8"}.get(a, a)
                    for a in PROFILES["release"]["bench_args"]],
-    "extras": [extra for extra in PROFILES["release"]["extras"] if extra[2] != "c16-distinct"],
+    "extras": [extra for extra in PROFILES["release"]["extras"]
+               if extra[2] not in ("c16-distinct", "c32-distinct")],
 }
 BENCH_BASE = ["--compare", "none", "--suites", "decode,prefill",
               "--decode-cases", "prose,json-nothink", "--concurrency", "1", "--prefill-text", "source"]
@@ -1517,11 +1516,9 @@ def agentx_target(config: str) -> dict:
     and the cores the serving container is pinned to (the client stays off them)."""
     cluster = spark.read_cluster(config)
     nodes = nodes_config()
-    ssh_user = nodes.get("ssh_user")
-    if cluster.get("host", {}).get("home") == "/home/swank" and ssh_user not in (None, "", "swank", "u"):
-        cluster["host"]["home"] = f"/home/{ssh_user}"
+    home = spark.node_home(cluster["host"].get("home"), nodes.get("ssh_user"))
     head = next(node for node in nodes["nodes"] if node["head"])
-    snapshot = spark.cluster_recipe.model_snapshot(cluster).format(home=cluster["host"]["home"])
+    snapshot = spark.cluster_recipe.model_snapshot(cluster).format(home=home)
     found = re.search(r"(.*)/models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", snapshot)
     if not found:
         raise SystemExit(f"{config}: the model snapshot {snapshot} is not a hub cache snapshot")
@@ -2162,6 +2159,14 @@ def run_image(step: dict) -> str | None:
     return None
 
 
+def bundle_hashes(bundle: Path, exclude: Path | None = None) -> dict[str, str]:
+    """SHA-256 of each bundle input file, keyed by its path inside the bundle."""
+    files = sorted(p for p in bundle.rglob("*") if p.is_file()
+                   and (exclude is None or exclude not in p.parents))
+    return {p.relative_to(bundle).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in files}
+
+
 def run_kernel_bundles(step: dict) -> list[dict]:
     """Ship each bundle to ~/spark-lab on its node and run kernel-local there, nodes concurrently.
 
@@ -2173,15 +2178,23 @@ def run_kernel_bundles(step: dict) -> list[dict]:
     cluster, nodes, _ = production_configuration()
     repo = spark.repository_path(cluster)
     run = Path(step["out"]).name
-    home = cluster["host"]["home"]
+    home = spark.host_home(cluster)
 
-    def rsync(node: dict, source: Path, destination: str) -> None:
-        spark.run_ssh(nodes, node, "mkdir", "-p", str(Path(destination).parent))
-        subprocess.run(["rsync", "-a", "--delete" if source.is_dir() else "--checksum",
-                        "-e", "ssh " + " ".join(spark.ssh_options()),
-                        f"{source}/" if source.is_dir() else str(source),
-                        f"{spark.transfer_target(nodes, node)}:{destination}{'/' if source.is_dir() else ''}"],
-                       check=False)
+    def rsync(node: dict, source: Path, destination: str) -> str | None:
+        parent = str(Path(destination).parent)
+        made = spark.run_ssh(nodes, node, "mkdir", "-p", parent)
+        if made.returncode:
+            return f"mkdir {parent} on {node['name']} failed: {made.stderr.strip()[-300:]}"
+        process = subprocess.run(["rsync", "-a", "--delete" if source.is_dir() else "--checksum",
+                                  "-e", "ssh " + " ".join(spark.ssh_options()),
+                                  f"{source}/" if source.is_dir() else str(source),
+                                  f"{spark.transfer_target(nodes, node)}:{destination}"
+                                  f"{'/' if source.is_dir() else ''}"],
+                                 check=False, capture_output=True, text=True)
+        if process.returncode:
+            return (f"transfer of {source} to {destination} on {node['name']} failed "
+                    f"(exit {process.returncode}): {(process.stderr or '').strip()[-300:]}")
+        return None
 
     def one(entry: dict) -> dict:
         node = spark.node_by_name(nodes, entry["node"])
@@ -2189,10 +2202,18 @@ def run_kernel_bundles(step: dict) -> list[dict]:
         candidate = json.loads((bundle / "candidate.json").read_text())
         remote = f"{home}/spark-lab/bundles/{run}/{bundle.name}"
         out = f"{home}/spark-lab/results/{run}/{bundle.name}-{entry['node']}"
-        rsync(node, bundle, remote)
-        if not node["head"]:
+        # Pin the identity before transfer: editing the local bundle while the node runs
+        # must not invalidate a verdict for the copy that was sent.
+        expected = bundle_hashes(bundle)
+        failure = rsync(node, bundle, remote)
+        if failure is None and not node["head"]:
             for relative in candidate.get("sync", []):
-                rsync(node, ROOT / relative, f"{home}/spark-lab/inputs/{relative}")
+                failure = rsync(node, ROOT / relative, f"{home}/spark-lab/inputs/{relative}")
+                if failure is not None:
+                    break
+        if failure is not None:
+            return {"node": entry["node"], "bundle": entry["bundle"], "exit": None,
+                    "passed": False, "errors": [failure]}
         process = spark.run_ssh(nodes, node, "bash", "-lc",
                                  f"cd {shlex.quote(repo)} && python3 scripts/lab.py kernel-local "
                                  f"{shlex.quote(remote)} --out {shlex.quote(out)}")
@@ -2202,6 +2223,24 @@ def run_kernel_bundles(step: dict) -> list[dict]:
             verdict.update(json.loads(fetched.stdout))
         else:
             verdict.update({"passed": False, "errors": [process.stdout[-2000:], process.stderr[-2000:]]})
+            return verdict
+        verdict["exit"] = process.returncode
+        if process.returncode:
+            verdict["passed"] = False
+            if not verdict.get("errors"):
+                verdict["errors"] = [f"kernel-local exited {process.returncode}"]
+        recorded = verdict.get("inputs_sha256")
+        if not isinstance(recorded, dict):
+            verdict["passed"] = False
+            verdict["errors"] = [*verdict.get("errors", []),
+                                 "verdict has no inputs_sha256 for the submitted bundle"]
+        elif recorded != expected:
+            differences = sorted(set(expected) ^ set(recorded) | {
+                name for name in set(expected) & set(recorded) if expected[name] != recorded[name]})
+            verdict["passed"] = False
+            verdict["errors"] = [*verdict.get("errors", []),
+                                 "bundle inputs differ from the submitted bundle: "
+                                 + ", ".join(differences[:10])]
         return verdict
 
     # Same thermal starting point as a bench: every node below the cooling threshold.
@@ -2617,17 +2656,13 @@ def image_source_root(image: str) -> str:
 
 
 def bundle_command(bundle: Path, candidate: dict, out: Path) -> list[str]:
-    """docker run for one kernel-lab bundle: overlay/{vllm,b12x}/... mounted at the image's candidate
+    """docker run for one kernel-lab bundle: overlay/vllm/... mounted at the image's candidate
     tree (``source_root``, else the image's own). A relative ``workdir`` is under that root."""
     image = candidate["image"]
     root = candidate.get("source_root") or image_source_root(image)
     command = ["docker", "run", "--rm", "--gpus", "all", "--ipc=host", "--ulimit=core=0"]
     for key, value in sorted(candidate.get("env", {}).items()):
         command += ["-e", f"{key}={value}"]
-    if candidate.get("display_carveout"):
-        # Tests that allocate from the display carve-out get the serving container's DRM access.
-        command += [f"--mount=type=bind,source={DRM_CARD},target=/dev/dri/card0",
-                    "--device-cgroup-rule=c 226:* rw"]
     if candidate.get("io_uring"):
         # Tests of io_uring readers (disk Engram rows) get the serving container's
         # allowance: Docker's default seccomp profile refuses io_uring.
@@ -2637,13 +2672,13 @@ def bundle_command(bundle: Path, candidate: dict, out: Path) -> list[str]:
         for path in sorted(p for p in overlay.rglob("*") if p.is_file()):
             relative = path.relative_to(overlay)
             package = relative.parts[0]
-            if package not in ("vllm", "b12x"):
+            if package != "vllm":
                 continue
             command += ["-v", f"{path}:{root}/{package}/{package}/{Path(*relative.parts[1:])}:ro"]
     for source, destination in bundle_mounts(bundle, candidate):
         command += ["-v", f"{source}:{destination}:ro"]
     command += ["-v", f"{compile_cache(candidate)}:/c"]
-    command += ["-w", str(Path(root) / candidate.get("workdir", "b12x")), "--entrypoint", "python3", image,
+    command += ["-w", str(Path(root) / candidate.get("workdir", "vllm")), "--entrypoint", "python3", image,
                 *candidate["argv"]]
     return command
 
@@ -2655,7 +2690,7 @@ def suite_verdict(lines: list[str]) -> dict:
                      for line in lines if line.startswith(("FAILED ", "ERROR ")) and " " in line})
     summary = next((line.strip("= \n") for line in reversed(lines)
                     if re.search(r"\b\d+ (passed|failed|errors?|skipped)\b", line)), "")
-    return {
+    verdict = {
         "passed": not failed and re.search(r"\b\d+ passed\b", summary) is not None
                   and re.search(r"\b\d+ (failed|errors?)\b", summary) is None,
         "summary": summary,
@@ -2667,6 +2702,13 @@ def suite_verdict(lines: list[str]) -> dict:
         "bits": [],
         "timings": [],
     }
+    for line in lines:
+        if line.startswith("RELEASE_TEST_NEW_SKIPS "):
+            try:
+                verdict["new_skips"] = json.loads(line.removeprefix("RELEASE_TEST_NEW_SKIPS "))
+            except json.JSONDecodeError:
+                continue
+    return verdict
 
 
 def status_verdict() -> dict:
@@ -2742,11 +2784,10 @@ def kernel_local(bundle_dir: str, out_dir: str | None, dry: bool) -> int:
     verdict = verdict_from_lines(process.stdout.splitlines(), candidate)
     image_id = subprocess.run(["docker", "image", "inspect", candidate["image"], "--format", "{{.Id}}"],
                               text=True, capture_output=True).stdout.strip()
-    inputs = sorted(p for p in bundle.rglob("*") if p.is_file() and out not in p.parents)
     verdict.update({
         "node": socket.gethostname(), "image": image_id, "exit": process.returncode,
         "seconds": round(elapsed, 1),
-        "inputs_sha256": {str(p.relative_to(bundle)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
+        "inputs_sha256": bundle_hashes(bundle, exclude=out),
     })
     if process.returncode:
         verdict["passed"] = False

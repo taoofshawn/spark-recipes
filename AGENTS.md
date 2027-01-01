@@ -36,10 +36,15 @@ This file is identical on both branches (it is promoted like everything else), s
 
 - `<recipe>/research.md` — provenance, dated changelog, gate receipts, watchlist
 - `<recipe>/site/bench/**` — benchmark receipts
+- `<recipe>/dev-tools/**` — re-vendor tooling (site appliers + closure extraction), the WFE
+  harness and probe, the NCCL-proxy note and the handoffs behind them. Nothing here is read at
+  serve time; a tool that becomes runtime-critical moves to `site/` and onto the whitelist.
 - `.agents/**` — skills
 - `.archived/**` — the three retired 4x lanes and the 2-node era
-- `.research/**` — handoffs and local scratch
-- `dev-tools/**` — the promotion tool and its manifests
+- `.research/**` — local scratch only: regenerable working data (closure lists, generated proxy
+  sources, superseded plans). Anything that must survive this workstation is tracked in
+  `<recipe>/dev-tools/` or `research.md` instead.
+- `dev-tools/**` (repo root) — the promotion tool and its manifests
 
 ### Adding something new: decide the branch first
 
@@ -76,7 +81,9 @@ serving value, that is a separate bring-up step — never fold it into the promo
 `deployment.branch` (recipe `upstream/config/cluster.json`) and `DEPLOY_BRANCH`
 (`site/lane.env`) are `main`. Do not change them: `cluster sync` requires the deployed commit to
 be published on `origin/main`, so pointing the nodes at another branch would change the served
-artefact just to reorganize files.
+artefact just to reorganize files. (The one exception is a declared validation window: the 1209
+cut-over ran the nodes off `dev`, `promote-to-prod.sh` refuses a tree that still says `dev`, and
+the flip-back commit restores `main` before promotion — see the recipe's `research.md`.)
 
 ## What this repository is
 
@@ -87,7 +94,7 @@ runbook and `bin/{start,stop}.sh`. NCCL ships inside the lane's own image.
 
 | lane | weights | context / KV | control | upstream |
 |---|---|---|---|---|
-| `deepseek-v41-flash-christopherowen` | stock `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (zero weight mod, MIT) | 1M / 10.5 GiB KV per rank (16 seqs) | `./bin/start.sh` → `upstream/bin/spark cluster start` | vendored `christopherowen/spark-ds41f` — deploy only a promoted `spark-ds41f-*` tag; the pinned tag is `site/lane.env` `PIN_TAG` |
+|`deepseek-v41-flash-christopherowen`|stock `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `8108c1f4` (zero weight mod, MIT)|1M / 16.5 GiB KV per rank (32 seqs) serving `tp4-ring`, the 64 KiB-kernel qualified shape; `tp4-ring-4k` (16 seqs / 10.5 GiB) is the retained rollback|`./bin/start.sh` → `upstream/bin/spark cluster start`|vendored `christopherowen/spark-ds41f` — deploy only a promoted `spark-ds41f-*` tag; the pinned tag is `site/lane.env` `PIN_TAG` (`spark-ds41f-1221`)|
 
 The lane serves `deepseek-v41-flash` on `:8000` behind the model-name proxy, which presents
 the stable client name `spark-llm`, so clients never change when the engine does.
@@ -148,6 +155,7 @@ The recipe pins `MGMT_IPS=10.69.43.x` / `MGMT_IF=wlP9s9` in its own facts file
 |---|---|
 | `<recipe>/README.md` | that recipe's ops doc: start/stop via `bin/`, invariants, gates |
 | `<recipe>/research.md` | audit trail: provenance, dated changelog, watchlist, receipts — **dev only**, not on prod |
+| `<recipe>/dev-tools/` | dev-only tooling: `vendor/` (re-vendor appliers + closure extraction), `wfe/` (S1 harness, probes, power correlation), `notes/` (the NCCL-proxy analysis), `handoffs/` (the plans behind the decisions) |
 | `<recipe>/site/fabric/` | fabric facts, netplan + committed netplan, vendored host bootstrap, preflight, `REUSE.md` |
 | `<recipe>/site/FROM-ZERO.md` | rebuild the lane from wiped nodes |
 | `<recipe>/upstream/VENDORED-AT.md` | upstream pin + every site modification and its re-apply recipe |
@@ -158,12 +166,22 @@ The recipe pins `MGMT_IPS=10.69.43.x` / `MGMT_IF=wlP9s9` in its own facts file
 ## Lane invariants (christopherowen — not transferable to other images)
 
 - **2-PF subset per neighbour** (sparknet refuses four PFs on a ring), **NCCL inside the
-  image**, `tp4-ring-4k` at the external 4 KiB receipt's sizing (1M ctx / 16 seqs / 8,192
-  batched / 10.5 GiB KV). It is **not** the qualified upstream `tp4-ring` shape, so
-  `cluster start` needs `--unqualified-shape` (baked into `bin/start.sh`) until our own bench
-  run is promoted.
-- Its **four site patches are load-bearing** (`upstream/VENDORED-AT.md`); a re-vendor that
-  drops part of the patch closure is a hard `build prepare` failure.
+  image**. The host is on upstream's pinned kernel pair (`upstream/config/kernel-trial.json`,
+  2026-12-11): `7.0.0-1019-nvidia-64k` + `kho=off` + driver `580.178.04` + memory policy for the
+  qualified `tp4-ring` shape (1M ctx / 32 seqs / 16,384 batched / 16.5 GiB KV), and the retained
+  `7.0.0-1019-nvidia` 4 KiB fallback as the rollback. **The lane serves the qualified `tp4-ring`
+  shape**: the MOK-enrolled memory saver and fan control load, and `site/lane.env` sets
+  `SHAPE_UNQUALIFIED=0` — no `--unqualified-shape` flag. The retained `tp4-ring-4k` rollback
+  (1M ctx / 16 seqs / 8,192 batched / 10.5 GiB KV, fallback kernel) is unqualified: serving it
+  needs `SHAPE_UNQUALIFIED=1`, and the flag returns. The 6.17.0-1032-nvidia pin retired
+  2026-12-11.
+
+- Its **site edits are load-bearing** (`upstream/VENDORED-AT.md`): O1–O4 —
+  `config/nodes-ring4.json` and `config/site.json` added, `spark_ds41f/config.py` and
+  `spark_ds41f/cluster.py` edited — plus the `config/cluster.json` site rewrite. Since 1214 all
+  five tree labels are upstream digests (O5, PR #1389, merged upstream and retired). A re-vendor
+  that drops part of the edit closure is a hard `build prepare` failure — roll back with the
+  release image `spark-ds41f:1214`.
 - **Never rename the node map** to `*.local.json` — `doctor` reports "tracked secret-like
   path" and `cluster sync` refuses.
 - **Never `--apply` a start without this recipe's `bin/start.sh`** — it carries the pin,
@@ -195,7 +213,9 @@ New recipes inherit this rule; do not copy the upstream "stop but preserve" beha
 
 | symptom | cause / fix |
 |---|---|
-| `cluster start` refuses "no release benchmark qualifies this shape" | expected — this lane is `--unqualified-shape` (baked into `bin/start.sh`) until our own bench run is promoted |
+|`cluster start` refuses "no release benchmark qualifies this shape"|the served shape has no upstream benchmark reference — only the `tp4-ring-4k` rollback is unqualified: set `SHAPE=tp4-ring-4k` and `SHAPE_UNQUALIFIED=1` in `site/lane.env` so `bin/start.sh` adds `--unqualified-shape`; `tp4-ring` is upstream's qualified shape and needs no flag|
+|a node reports 4096-byte pages|it booted the retained 4 KiB fallback (`7.0.0-1019-nvidia`) — only correct while serving the `tp4-ring-4k` rollback, wrong for `tp4-ring`; check the GRUB pin (`zz-spark-kernel-trial.cfg`), `update-grub`, reboot|
+|`kho=off` missing from /proc/cmdline|`nvidia-spark-grub-kho` missing or not applied — RDMA registration breaks and ~7.2 GiB stays reserved; take the DGX OS 26.09.2 OTA, `update-grub`, reboot (`upstream/docs/recovery.md#kernel`)|
 | a routed PF has 0 or 2 IPv4 RoCE v2 GIDs | `site/gate-gid-slot.sh` names it; fix the netplan. This lane finds GIDs by address and has no `NCCL_IB_GID_INDEX` pin |
 | `cluster sync` says "the deployed commit does not carry it" | the `profile_committed()` site patch was lost in a re-vendor — re-apply per `upstream/VENDORED-AT.md` |
 | `doctor` says "tracked secret-like path" | the node map was renamed to `*.local.json`; it must stay `config/nodes-ring4.json` |
@@ -230,3 +250,7 @@ New recipes inherit this rule; do not copy the upstream "stop but preserve" beha
   pristine.
 - **Do** keep `README.md` (recipe) an active-running doc: history, TODO and watch items
   belong in `research.md` (dev only).
+
+- **Don't** offer to star `christopherowen/spark-ds41f` — done; the owner starred it. The request
+  comes from the vendored `upstream/AGENTS.md` ("Star the repository"), which re-arms every
+  session touching `upstream/`; it is permanently closed.

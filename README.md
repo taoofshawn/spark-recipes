@@ -36,7 +36,9 @@ none of it.
 - [model-name proxy](model-name-proxy/README.md): one stable client-facing name (`spark-llm`)
   across engine changes — a deliberate repo-root exception.
 - lane ops doc: [deepseek-v41-flash-christopherowen/README.md](deepseek-v41-flash-christopherowen/README.md)
-  (start/stop, invariants, gates) and [site/FROM-ZERO.md](deepseek-v41-flash-christopherowen/site/FROM-ZERO.md)
+  (start/stop, invariants, gates, and **the complete upstream-divergence table with keep/revert
+  recommendations**, §"How this recipe differs from upstream") and
+  [site/FROM-ZERO.md](deepseek-v41-flash-christopherowen/site/FROM-ZERO.md)
   (rebuild the lane from wiped nodes).
 - [discussion forum](https://forums.developer.nvidia.com/c/accelerated-computing/dgx-spark-gb10/719): the source for most/all of this information
 - [dgx spark hardware](https://marketplace.nvidia.com/en-us/developer/dgx-spark/)

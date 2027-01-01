@@ -1,128 +1,96 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-11-20",
-  "generated_from_baseline": "2026-11-20-spark-ds41f-1120",
+  "captured_at": "2026-12-21",
+  "generated_from_baseline": "2026-12-21-spark-ds41f-1221",
   "sources": {
     "vllm": {
       "kind": "git",
-      "upstream": "https://github.com/local-inference-lab/vllm.git",
+      "upstream": "https://github.com/vllm-project/vllm.git",
       "contribution_remote": "https://github.com/christopherowen/vllm.git",
-      "tracking_ref": "refs/heads/integration/karmic-kraken-beta",
-      "revision": "19f2c20ed4d64ae22bd009ceacadd85e2a81e354",
-      "revision_url": "https://github.com/local-inference-lab/vllm/commit/19f2c20ed4d64ae22bd009ceacadd85e2a81e354",
-      "role": "serving source: Local Inference Lab's DS4.1 integration branch, used unchanged; canonical vllm-project/vllm main is parked",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-62/vllm/series",
-      "canonical_base": {
-        "upstream": "https://github.com/vllm-project/vllm.git",
-        "revision": "0f8fa53acf43a9a6a7a1f7e6b196950c78cd6d7a"
-      },
-      "patch_head": "9b251a1860e7e9e123aaf718d15f499a2beb6738",
-      "expected_tree": "8fc99ca7546c5c538f0fe64e7c82954f1d2d7ae0",
-      "patchset_sha256": "800e726dc8e772596e3e4cce20e264e92921510264cf628c7bdc4bd4fcb8d906",
-      "patch_count": 702
+      "tracking_ref": "refs/heads/main",
+      "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 44 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
+      "prebuilt_native": true,
+      "patch_count": 44,
+      "patchset_sha256": "edc3995cc29245f5c9744d90930dacf533ff039b5e020582b6553ef3d1f4e3d0",
+      "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
     },
     "vllm_base_image": {
       "kind": "oci",
       "upstream": "docker.io/vllm/vllm-openai",
-      "tag": "nightly-af1c01499b289be555c475669ba50a88e96d846e",
-      "source_revision": "af1c01499b289be555c475669ba50a88e96d846e",
-      "recorded_base_digest": "sha256:3cf14c52765a0f0c2f09035e05fa79e1e4b2f9788b64afa90fa41c1ff12d29cf",
-      "role": "CUDA 13.0.2 and vLLM runtime base"
+      "tag": "cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "source_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "recorded_base_digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "role": "official ARM64 CUDA 13.5.37, Python 3.14, PyTorch 2.16, FlashInfer 0.7.6.post1, CuTe DSL 4.8, and canonical vLLM 0.35 runtime base"
+    },
+    "spark_ds41": {
+      "kind": "local",
+      "path": "packages/spark_ds41",
+      "version": "0.1.0",
+      "expected_tree": "52cdb5433360d3c73891611b2534dd114f3f1d000a28fce19bd2c3022c2d656f",
+      "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
+      "upstream": "https://github.com/christopherowen/spark-ds41f.git",
+      "tree_digest": "811ee7405e37ba02d2b2ca1d23d22e4ff2a096923d2cba16c243be1757855d6f",
+      "tree": "811ee7405e37ba02d2b2ca1d23d22e4ff2a096923d2cba16c243be1757855d6f"
     },
     "nccl": {
       "kind": "git",
       "upstream": "https://github.com/NVIDIA/nccl.git",
       "contribution_remote": null,
-      "tracking_ref": "refs/tags/v2.30.7-1",
-      "revision": "73cf112295c33aee2b895f329f592f2a9b4b0f97",
-      "revision_url": "https://github.com/NVIDIA/nccl/commit/73cf112295c33aee2b895f329f592f2a9b4b0f97",
-      "role": "NCCL 2.30.7, the runtime base image's version, rebuilt for SM121 with the IB send-path fence fix; replaces the nvidia-nccl-cu13 wheel's libnccl.so.2",
-      "patch_series": "experiments/2026-10-03-balanced-policy/nccl-adaptive/series"
-    },
-    "flashinfer": {
-      "kind": "git",
-      "upstream": "https://github.com/flashinfer-ai/flashinfer.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/main",
-      "revision": "07869c61ba581e6d6b8ad8d142f4a6c89b707cc1",
-      "revision_url": "https://github.com/flashinfer-ai/flashinfer/commit/07869c61ba581e6d6b8ad8d142f4a6c89b707cc1",
-      "submodules": true,
-      "role": "not a build input of the promoted image (FlashInfer 0.6.18.post1 comes from the runtime base image); tracked for upstream review only"
-    },
-    "cutlass": {
-      "kind": "git",
-      "upstream": "https://github.com/NVIDIA/cutlass.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/main",
-      "revision": "cb4247394dd82148787aed73e5dc7cef33cbf862",
-      "revision_url": "https://github.com/NVIDIA/cutlass/commit/cb4247394dd82148787aed73e5dc7cef33cbf862",
-      "release_tag": "v4.7.1",
-      "role": "CUTLASS headers for the SM121 _C_stable_libtorch and _moe_C_stable_libtorch rebuild"
-    },
-    "cutlass_dsl": {
-      "kind": "pypi-wheel-set",
-      "upstream": "https://pypi.org/project/nvidia-cutlass-dsl/4.7.1/",
-      "version": "4.7.1",
-      "lockfile": "requirements/cutlass-dsl-aarch64.txt",
-      "role": "CuTe DSL compiler and CUDA 12/13 runtime libraries; required at 4.7.1 by vLLM and at >=4.7 by quack-kernels, used by B12X (pin moved by patch 0002), FlashInfer and the cuDNN frontend"
-    },
-    "cuda_toolkit": {
-      "kind": "deb",
-      "upstream": "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa",
-      "version": "13.5.37",
-      "lockfile": "requirements/cuda-13-5-sbsa.txt",
-      "role": "CUDA 13.5 toolchain and math libraries over the base image's CUDA 13.0.2: nvcc/ptxas 13.5.37, libcudart 13.5.37, libcublas/libcublasLt 13.10.0.20 (#974)"
+      "tracking_ref": "refs/tags/v2.32.3-1",
+      "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "revision_url": "https://github.com/NVIDIA/nccl/commit/12df1a11afad322be5a204a2db890161cbf8131d",
+      "role": "NCCL 2.32.3 (matching the cu135-nightly base), rebuilt for SM121 with IB fence and switchless ring patches",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
+      "patch_count": 4,
+      "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e"
     },
     "model": {
       "kind": "huggingface",
-      "upstream": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
-      "repository": "deepseek-ai/DeepSeek-V4.1-Flash",
-      "revision": "dba1be0a40aa45a94ad051997016db3960a90277",
+      "upstream": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
       "release_note": "https://www.deepseek.com/en/news/deepseek-v4-1-flash/",
       "technical_report": "https://arxiv.org/abs/2609.19969",
-      "technical_report_artifact": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/dba1be0a40aa45a94ad051997016db3960a90277/DeepSeek_V41_Tech_Report.pdf",
-      "technical_report_sha256": "ba68e2e40408125ae6d2f63a9a241b61c73910691c74ec1a2a7023c851eac08d",
-      "role": "unchanged native FP8/FP4 weights and tokenizer"
+      "role": "DeepSeek-V4.1-Flash-1214 native FP8/FP4 weights and tokenizer"
     },
     "tilelang": {
       "kind": "git",
       "upstream": "https://github.com/tile-ai/tilelang.git",
       "contribution_remote": "https://github.com/christopherowen/tilelang.git",
-      "tracking_ref": "refs/heads/main",
-      "revision": "2123e412ce2217b324c50c4ec967213906456ac5",
-      "revision_url": "https://github.com/tile-ai/tilelang/commit/2123e412ce2217b324c50c4ec967213906456ac5",
-      "version": "0.1.15+snapshot.35f15411cf3af0fc06a1cb0097215b1372a40464",
+      "tracking_ref": "refs/tags/v0.1.16",
+      "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "revision_url": "https://github.com/tile-ai/tilelang/commit/640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "version": "0.1.16+snapshot.1e7d47837dc5bf181377bfacafa17f873293ffd0",
       "submodules": true,
-      "role": "TileLang compiler refresh (2123e412ce22) with local SM120/SM121 features and correctness fixes (#875, #879-#883, C45 0001..0012), and the kernel cache keyed by the CUDA device compiler (0014)",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tilelang/series"
-    },
-    "tile_kernels": {
-      "kind": "git",
-      "upstream": "https://github.com/deepseek-ai/TileKernels.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/main",
-      "revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "revision_url": "https://github.com/deepseek-ai/TileKernels/commit/66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "version": "2.0.0",
-      "role": "DeepSeek's TileLang kernels (pure Python, release 2.0.0) for the TileLang kernel backend, with patches/tile_kernels (the routed SwiGLU clamp keeps a NaN)",
-      "patch_series": "patches/tile_kernels/series"
+      "role": "TileLang v0.1.16 (640fdcae3cd9) with 20 functional patches (0001..0014, 0016..0021 including synchronous mbarrier.arrive for WS SIMT/sync producers) and 0015 snapshot VERSION namespace",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
+      "patch_count": 21,
+      "expected_tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "patchset_sha256": "d3e7b69311e62eb6dbdef64306b0640fbee87aa40e5dcb3e903d795bf6b6116e",
+      "patch_head": "a68050d3c5ebde2ac4645f637e186323ae8bf781"
     },
     "sparknet": {
       "kind": "git",
       "upstream": "https://github.com/christopherowen/dgx-spark-networking.git",
       "contribution_remote": null,
       "tracking_ref": "refs/heads/main",
-      "revision": "1fd6a1fbd8dc4884057046d1ebd93d585c9e4bcf",
-      "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/1fd6a1fbd8dc4884057046d1ebd93d585c9e4bcf",
-      "version": "0.5.0",
-      "role": "sparknet: one-shot RoCE collectives (TileLang kernels only, timed waits that stop the GPU, API 2) and fabric profiles, for the TileLang family's TP collectives; release 0.5.0: a data phase of one pack a thread with one poller after the doorbell, the all-gather in one round trip (TP3 serving A/B on r6x 2026-10-20: decode step about 1.6 percent lower, outputs identical)",
-      "tree": "8cc28a5cd3e683c1f114ed843453e3ce34f323e0",
-      "subject": "perf(vllm): restrict SparknetOneShotAllReduce to single-slot transfers (<= _slot_bytes) so large SP prefill chunks use PyNCCL",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-55/sparknet/series",
-      "patch_head": "f56c7c451507e8ee53ce8521bf67460c47d1cb4d",
-      "expected_tree": "326f1bb5200a7f52baf18c14d88da2409a29e3d3",
-      "patchset_sha256": "213bc99292629a769d3806995868214d32fc4de9079f14e1a33290409e54fbb7",
-      "patch_count": 4
+      "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "version": "0.9.4",
+      "role": "sparknet 0.9.4 + 8 patches (1221's five plus candidate-89's DirectMesh timeout, ring4 relay wake and failed-worker wait release; site-temporary 2026-12-24)",
+      "patch_series": "experiments/2026-12-24-site-sparknet-stability/sparknet/series",
+      "expected_tree": "4e83dcdd5ba23938f4c57791447257a20ed16a16",
+      "patch_head": "6bde8c24685b9faff90ac072bd548c76bca4bf27",
+      "patch_count": 8,
+      "patchset_sha256": "62858431e4728575f4052690e09098fd7c15cb91341b8e588db5cfd961fbc5b8",
+      "tree": "4e83dcdd5ba23938f4c57791447257a20ed16a16"
     }
   },
   "references": {
@@ -146,7 +114,7 @@
       "observed_revision": "58d929c517d5a3655403f6145f13cb0ea784d08f",
       "observed_tag": "v14",
       "added_to_watchlist": "2026-09-24",
-      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/B12X source"
+      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/TileLang source"
     },
     "cudafast_qwen38_engine": {
       "kind": "git-watch",
@@ -317,7 +285,7 @@
       "url": "https://github.com/deepseek-ai/TileKernels",
       "observed_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
       "added_to_watchlist": "2026-09-30",
-      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference"
+      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference, not a build source"
     },
     "deepseek_deepselect": {
       "kind": "git-watch",
@@ -423,8 +391,15 @@
       "observed_revision": "fe180a952d576d576e70b4f129c39883b49ff0aa",
       "added_to_watchlist": "2026-10-25",
       "role": "NVIDIA's CuTe DSL MegaMoE (also in FlashInfer moe_ep, NVFP4/MXFP8 expert-parallel MoE with communication fused) and TRT-LLM sparse attention; design reference only"
+    },
+    "local_inference_lab_b12x": {
+      "kind": "git-watch",
+      "url": "https://github.com/local-inference-lab/b12x",
+      "observed_revision": "2cc7f66aaef76a9c7cbb660a1efb865cf3f26c88",
+      "added_to_watchlist": "2026-12-13",
+      "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "manifests/sources/2026-11-20-spark-ds41f-1120-source.json",
-  "updated_at": "2026-11-20"
+  "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
+  "updated_at": "2026-12-24"
 }
